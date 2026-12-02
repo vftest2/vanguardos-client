@@ -276,9 +276,12 @@ jobs:
         shell: bash
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
+          # The installer copies this exe as-is but registers the service, shortcuts and
+          # URI handler as "<APP_NAME>.exe", so the inner exe must carry the app name.
+          mv ./rustdesk/rustdesk.exe ./rustdesk/VanguardOS.exe
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/VanguardOS.exe
           popd
           mkdir -p ./dist
           mv ./target/release/rustdesk-portable-packer.exe ./dist/VanguardOS-${{ env.VERSION }}-x86_64.exe
