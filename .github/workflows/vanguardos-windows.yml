@@ -49,8 +49,6 @@ env:
 jobs:
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
-    with:
-      use-cache: false
 
   build-windows:
     name: Windows x64
