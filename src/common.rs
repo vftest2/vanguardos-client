@@ -2506,7 +2506,33 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// VanguardOS: configuracao embutida (nome, servidor proprio, telas escondidas).
+// Nada aqui e segredo: a chave e a publica do nosso hbbs.
+pub const VANGUARDOS_HOST: &str = "srv2230365.hstgr.cloud";
+pub const VANGUARDOS_KEY: &str = "o6jU6MklnFQyyVjsPUmgSYYLxNvgtSGjQw7AxYQgH5Y=";
+
+fn apply_vanguardos_config() {
+    *config::APP_NAME.write().unwrap() = "VanguardOS".to_owned();
+    let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();
+    overwrite.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(), VANGUARDOS_HOST.to_owned());
+    overwrite.insert("relay-server".to_owned(), VANGUARDOS_HOST.to_owned());
+    overwrite.insert(keys::OPTION_API_SERVER.to_owned(), format!("https://{}", VANGUARDOS_HOST));
+    overwrite.insert(keys::OPTION_KEY.to_owned(), VANGUARDOS_KEY.to_owned());
+    drop(overwrite);
+    let mut builtin = config::BUILTIN_SETTINGS.write().unwrap();
+    for k in [
+        keys::OPTION_HIDE_SERVER_SETTINGS,
+        keys::OPTION_HIDE_PROXY_SETTINGS,
+        keys::OPTION_HIDE_WEBSOCKET_SETTINGS,
+        keys::OPTION_HIDE_HELP_CARDS,
+        keys::OPTION_HIDE_POWERED_BY_ME,
+    ] {
+        builtin.insert(k.to_owned(), "Y".to_owned());
+    }
+}
+
 pub fn load_custom_client() {
+    apply_vanguardos_config();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

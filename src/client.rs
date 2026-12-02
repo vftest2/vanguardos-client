@@ -470,7 +470,9 @@ impl Client {
         let (peer, other_server, key, token) = if let Some((a, b, c)) = other_server.as_ref() {
             (a.as_ref(), b.as_ref(), c.as_ref(), "")
         } else {
-            (peer, "", key, token)
+            // VanguardOS: o hbbs livre nao usa o token da conta e nunca faz a troca de chaves
+            // que o token exige ("Failed to secure tcp: deadline has elapsed"). Nao envia.
+            (peer, "", key, { let _ = token; "" })
         };
         let (rendezvous_server, servers, contained) = if other_server.is_empty() {
             crate::get_rendezvous_server(1_000).await
