@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/my_group.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
+import 'package:flutter_hbb/common/widgets/vanguard_panel.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
@@ -67,6 +68,8 @@ class _PeerTabPageState extends State<PeerTabPage>
       ),
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),
     ),
+    // VanguardOS: maquinas/desempenho (tecnico) ou "Falar com o suporte" (usuario).
+    _TabEntry(const VanguardPanel()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -122,7 +125,9 @@ class _PeerTabPageState extends State<PeerTabPage>
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
+                    if (model.currentTab == kVanguardTabIndex)
+                      const SizedBox.shrink()
+                    else if (stateGlobal.isPortrait.isTrue)
                       ..._portraitRightActions(context)
                     else
                       ..._landscapeRightActions(context)

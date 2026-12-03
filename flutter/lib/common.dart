@@ -261,6 +261,11 @@ class VgIcons {
   static const refresh = IconData(0xe145, fontFamily: _f);
   static const pencil = IconData(0xe1f9, fontFamily: _f);
   static const moreVert = IconData(0xe0b7, fontFamily: _f);
+  static const activity = IconData(0xe038, fontFamily: _f);
+  static const externalLink = IconData(0xe0b9, fontFamily: _f);
+  static const logOut = IconData(0xe10e, fontFamily: _f);
+  static const chevronDown = IconData(0xe06d, fontFamily: _f);
+  static const chevronRight = IconData(0xe06f, fontFamily: _f);
 }
 
 class MyTheme {
