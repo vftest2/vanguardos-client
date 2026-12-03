@@ -285,6 +285,8 @@ jobs:
           popd
           mkdir -p ./dist
           mv ./target/release/rustdesk-portable-packer.exe ./dist/VanguardOS-${{ env.VERSION }}-x86_64.exe
+          # Same exe under the quick-support name: a file ending in -qs.exe runs incoming-only, without installing.
+          cp ./dist/VanguardOS-${{ env.VERSION }}-x86_64.exe ./dist/VanguardOS-Suporte-qs.exe
           sha256sum ./dist/*.exe | tee ./dist/SHA256SUMS.txt
 
       - name: Upload artifact
