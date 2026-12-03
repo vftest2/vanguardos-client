@@ -31,11 +31,11 @@ class PeerTabModel with ChangeNotifier {
     'Accessible devices',
   ];
   static const List<IconData> icons = [
-    Icons.access_time_filled,
-    Icons.star,
-    Icons.explore,
-    IconFont.addressBook,
-    IconFont.deviceGroupFill,
+    VgIcons.history,
+    VgIcons.star,
+    VgIcons.radar,
+    VgIcons.bookUser,
+    VgIcons.devices,
   ];
   List<bool> isEnabled = List.from([
     true,

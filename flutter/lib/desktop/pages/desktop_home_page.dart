@@ -267,7 +267,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 ? Theme.of(context).scaffoldBackgroundColor
                 : Theme.of(context).colorScheme.background,
             child: Icon(
-              Icons.more_vert_outlined,
+              VgIcons.moreVert,
               size: 20,
               color: hover.value ? textColor : textColor?.withOpacity(0.5),
             ),
@@ -348,7 +348,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             child: Obx(() => RotatedBox(
                                 quarterTurns: 2,
                                 child: Icon(
-                                  Icons.refresh,
+                                  VgIcons.refresh,
                                   color: refreshHover.value
                                       ? textColor
                                       : Color(0xFFDDDDDD),
@@ -363,7 +363,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             message: translate('Change Password'),
                             child: Obx(
                               () => Icon(
-                                Icons.edit,
+                                VgIcons.pencil,
                                 color: editHover.value
                                     ? textColor
                                     : Color(0xFFDDDDDD),

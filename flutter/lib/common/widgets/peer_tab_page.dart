@@ -227,7 +227,7 @@ class _PeerTabPageState extends State<PeerTabPage>
             child: RotatedBox(
                 quarterTurns: 2,
                 child: Icon(
-                  Icons.refresh,
+                  VgIcons.refresh,
                   size: 18,
                   color: textColor,
                 ))),
@@ -708,7 +708,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
               });
             },
             child: Icon(
-              Icons.search_rounded,
+              VgIcons.search,
               color: Theme.of(context).hintColor,
             ));
   }
@@ -734,7 +734,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                 child: Row(
                   children: [
                     Icon(
-                      Icons.search_rounded,
+                      VgIcons.search,
                       color: Theme.of(context).hintColor,
                     ).marginSymmetric(horizontal: 4),
                     Expanded(
@@ -833,10 +833,10 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
                                   : 'List'),
                           child: Icon(
                             e == PeerUiType.grid
-                                ? Icons.grid_view_rounded
+                                ? VgIcons.grid
                                 : e == PeerUiType.list
-                                    ? Icons.view_list_rounded
-                                    : Icons.view_agenda_rounded,
+                                    ? VgIcons.list
+                                    : VgIcons.rows,
                             size: 18,
                           )),
                       e,
@@ -867,10 +867,10 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
         toolTip: translate('Change view'),
         child: Icon(
           peerCardUiType.value == PeerUiType.grid
-              ? Icons.grid_view_rounded
+              ? VgIcons.grid
               : peerCardUiType.value == PeerUiType.list
-                  ? Icons.view_list_rounded
-                  : Icons.view_agenda_rounded,
+                  ? VgIcons.list
+                  : VgIcons.rows,
           size: 18,
         ),
         onTapDown: (details) {

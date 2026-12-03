@@ -245,6 +245,24 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
   }
 }
 
+/// VanguardOS: icones Lucide (ISC, LICENSE-lucide.txt) da tela inicial, da fonte assets/lucide.ttf.
+class VgIcons {
+  VgIcons._();
+  static const _f = 'Lucide';
+  static const history = IconData(0xe1f5, fontFamily: _f);
+  static const star = IconData(0xe176, fontFamily: _f);
+  static const radar = IconData(0xe497, fontFamily: _f);
+  static const bookUser = IconData(0xe54d, fontFamily: _f);
+  static const devices = IconData(0xe3a2, fontFamily: _f);
+  static const search = IconData(0xe151, fontFamily: _f);
+  static const grid = IconData(0xe0ff, fontFamily: _f);
+  static const list = IconData(0xe106, fontFamily: _f);
+  static const rows = IconData(0xe58a, fontFamily: _f);
+  static const refresh = IconData(0xe145, fontFamily: _f);
+  static const pencil = IconData(0xe1f9, fontFamily: _f);
+  static const moreVert = IconData(0xe0b7, fontFamily: _f);
+}
+
 class MyTheme {
   MyTheme._();
 

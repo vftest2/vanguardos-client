@@ -177,6 +177,10 @@ flutter:
     - family: More
       fonts:
         - asset: assets/more.ttf
+    # VanguardOS: icones Lucide (ISC) da tela inicial, so os glifos usados.
+    - family: Lucide
+      fonts:
+        - asset: assets/lucide.ttf
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/assets-and-images/#resolution-aware.
