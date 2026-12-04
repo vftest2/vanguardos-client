@@ -1020,7 +1020,8 @@ class _Safety extends StatefulWidget {
 class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
-  bool locked = bind.mainIsInstalled();
+  // VanguardOS: sem trava; o pedido de administrador (UAC) nao funciona por acesso remoto.
+  bool locked = false;
   final scrollController = ScrollController();
 
   @override
@@ -1808,7 +1809,8 @@ class _Network extends StatefulWidget {
 class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
-  bool locked = !isWeb && bind.mainIsInstalled();
+  // VanguardOS: sem trava (ver _SafetyState).
+  bool locked = false;
 
   final scrollController = ScrollController();
 

@@ -2522,8 +2522,6 @@ fn apply_vanguardos_config() {
     let mut builtin = config::BUILTIN_SETTINGS.write().unwrap();
     for k in [
         keys::OPTION_HIDE_SERVER_SETTINGS,
-        keys::OPTION_HIDE_PROXY_SETTINGS,
-        keys::OPTION_HIDE_WEBSOCKET_SETTINGS,
         keys::OPTION_HIDE_HELP_CARDS,
         keys::OPTION_HIDE_POWERED_BY_ME,
     ] {
