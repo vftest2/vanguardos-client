@@ -10,18 +10,98 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../../models/peer_tab_model.dart';
 import '../../models/platform_model.dart';
 
 const String kVgApiDefault = 'https://srv2230365.hstgr.cloud';
 const String _kTokenOpt = 'vg-console-token';
 const String _kUserOpt = 'vg-console-user';
 const String _kSupportNameOpt = 'vg-support-name';
+
+// Navegacao da area do tecnico, mostrada na coluna da esquerda da tela inicial (VgSidebarNav).
+final ValueNotifier<int> vgSection = ValueNotifier<int>(0); // 0 maquinas, 1 conversas, 2 chamados
+final ValueNotifier<bool> vgTechLoggedIn = ValueNotifier<bool>(false);
+
+const List<List<Object>> _vgSections = [
+  ['Maquinas', Icons.computer_outlined],
+  ['Conversas', Icons.chat_bubble_outline],
+  ['Chamados', Icons.confirmation_number_outlined],
+];
+
+class VgSidebarNav extends StatefulWidget {
+  const VgSidebarNav({Key? key}) : super(key: key);
+
+  @override
+  State<VgSidebarNav> createState() => _VgSidebarNavState();
+}
+
+class _VgSidebarNavState extends State<VgSidebarNav> {
+  @override
+  void initState() {
+    super.initState();
+    if (bind.mainGetLocalOption(key: _kTokenOpt).isNotEmpty) vgTechLoggedIn.value = true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: vgTechLoggedIn,
+      builder: (context, logged, _) {
+        if (!logged) return const SizedBox.shrink();
+        final primary = Theme.of(context).colorScheme.primary;
+        final hint = Theme.of(context).hintColor;
+        return ValueListenableBuilder<int>(
+          valueListenable: vgSection,
+          builder: (context, section, _) => Padding(
+            padding: const EdgeInsets.fromLTRB(12, 18, 12, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8, bottom: 6),
+                child: Text('ATENDIMENTO',
+                    style: TextStyle(
+                        fontSize: 11, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: hint)),
+              ),
+              for (var i = 0; i < _vgSections.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: section == i ? primary.withOpacity(0.12) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        vgSection.value = i;
+                        gFFI.peerTabModel.setCurrentTab(kVanguardTabIndex);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        child: Row(children: [
+                          Icon(_vgSections[i][1] as IconData,
+                              size: 18, color: section == i ? primary : hint),
+                          const SizedBox(width: 10),
+                          Text(_vgSections[i][0] as String,
+                              style: TextStyle(
+                                  fontWeight: section == i ? FontWeight.w600 : FontWeight.normal,
+                                  color: section == i ? primary : null)),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+            ]),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class VgError implements Exception {
   final String message;
@@ -165,6 +245,8 @@ class _VanguardPanelState extends State<VanguardPanel> {
     _token = bind.mainGetLocalOption(key: _kTokenOpt);
     _userName = bind.mainGetLocalOption(key: _kUserOpt);
     _support = _readSupportKey();
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => vgTechLoggedIn.value = _token.isNotEmpty);
   }
 
   Future<void> _onLogin(String token, String name) async {
@@ -175,6 +257,8 @@ class _VanguardPanelState extends State<VanguardPanel> {
       _userName = name;
       _showLogin = false;
     });
+    vgSection.value = 0;
+    vgTechLoggedIn.value = true;
   }
 
   Future<void> _onLogout({bool callServer = true}) async {
@@ -185,6 +269,7 @@ class _VanguardPanelState extends State<VanguardPanel> {
       _token = '';
       _userName = '';
     });
+    vgTechLoggedIn.value = false;
     if (callServer && tok.isNotEmpty) {
       try {
         await _request('POST', '$kVgApiDefault/api/auth/logout',
@@ -258,56 +343,276 @@ class _LoginViewState extends State<_LoginView> {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Console VanguardOS',
-                  style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text(
-                  'Entre com o seu login de tecnico para ver as maquinas, o desempenho e os pedidos de suporte.',
-                  style: TextStyle(color: Theme.of(context).hintColor)),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _email,
-                decoration: const InputDecoration(labelText: 'E-mail'),
-                keyboardType: TextInputType.emailAddress,
-                autofocus: true,
-                onSubmitted: (_) => _submit(),
+    return LayoutBuilder(builder: (context, c) {
+      final wide = c.maxWidth >= 720;
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: wide ? 920 : 420),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.black.withOpacity(0.18), blurRadius: 30, offset: const Offset(0, 12)),
+                ],
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _password,
-                decoration: const InputDecoration(labelText: 'Senha'),
-                obscureText: true,
-                onSubmitted: (_) => _submit(),
+              padding: const EdgeInsets.all(14),
+              child: IntrinsicHeight(
+                child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Expanded(child: _form(context)),
+                  if (wide) const SizedBox(width: 14),
+                  if (wide) const Expanded(child: _LoginArt()),
+                ]),
               ),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: _busy ? null : _submit,
-                child: Text(_busy ? 'Entrando...' : 'Entrar'),
-              ),
-              if (_error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(_error,
-                      style: const TextStyle(color: Color(0xFFC0392B))),
-                ),
-              if (widget.onBack != null)
-                TextButton(
-                    onPressed: widget.onBack,
-                    child: const Text('Voltar para o suporte')),
-            ],
+            ),
           ),
+        ),
+      );
+    });
+  }
+
+  Widget _form(BuildContext context) {
+    const ink = Color(0xFF101828);
+    const muted = Color(0xFF667085);
+    InputDecoration deco(String hint, IconData icon) => InputDecoration(
+          hintText: hint,
+          hintStyle: const TextStyle(color: Color(0xFF98A2B3), fontSize: 13.5),
+          prefixIcon: Icon(icon, size: 18, color: muted),
+          isDense: true,
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xFFD0D5DD))),
+          focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xFF1F5F8B), width: 1.6)),
+        );
+    Widget label(String t) => Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(t,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: ink)),
+        );
+    return Theme(
+      data: ThemeData.light().copyWith(
+        textSelectionTheme: const TextSelectionThemeData(cursorColor: Color(0xFF1F5F8B)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(34, 30, 34, 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Image.asset('assets/logo_light.png', height: 46, fit: BoxFit.contain),
+            ),
+            const SizedBox(height: 34),
+            const Text('Entrar no VanguardOS',
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: ink)),
+            const SizedBox(height: 6),
+            const Text('Acesse as maquinas, as conversas e os chamados dos clientes da atech.',
+                style: TextStyle(fontSize: 13.5, color: muted)),
+            const SizedBox(height: 26),
+            label('E-mail'),
+            TextField(
+              controller: _email,
+              style: const TextStyle(color: ink),
+              decoration: deco('seu e-mail de tecnico', Icons.mail_outline),
+              keyboardType: TextInputType.emailAddress,
+              autofocus: true,
+              onSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 16),
+            label('Senha'),
+            TextField(
+              controller: _password,
+              style: const TextStyle(color: ink),
+              decoration: deco('sua senha do console', Icons.lock_outline),
+              obscureText: true,
+              onSubmitted: (_) => _submit(),
+            ),
+            if (_error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(_error, style: const TextStyle(color: Color(0xFFC0392B), fontSize: 13)),
+              ),
+            const SizedBox(height: 24),
+            SizedBox(
+              height: 46,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0B1E3F),
+                  foregroundColor: Colors.white,
+                  elevation: 3,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: _busy ? null : _submit,
+                child: Text(_busy ? 'Entrando...' : 'Entrar',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(children: [
+              const Expanded(child: Divider(color: Color(0xFFE4E7EC))),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10),
+                child: Text('ou', style: TextStyle(fontSize: 12, color: muted)),
+              ),
+              const Expanded(child: Divider(color: Color(0xFFE4E7EC))),
+            ]),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: ink,
+                minimumSize: const Size.fromHeight(42),
+                side: const BorderSide(color: Color(0xFFD0D5DD)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () => launchUrlString('$kVgApiDefault/console'),
+              icon: Icon(VgIcons.externalLink, size: 16),
+              label: const Text('Abrir o console no navegador'),
+            ),
+            if (widget.onBack != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: TextButton(
+                    onPressed: widget.onBack,
+                    child: const Text('Voltar para o suporte',
+                        style: TextStyle(color: Color(0xFF1F5F8B)))),
+              ),
+            const SizedBox(height: 14),
+            const Text('Acesso restrito a equipe tecnica. Cada acesso fica registrado.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: muted)),
+          ],
         ),
       ),
     );
   }
+}
+
+/// Lado direito do login: arte abstrata em azul (desenhada no app, sem imagem baixada) e um cartao
+/// de vidro com a frase do VanguardOS.
+class _LoginArt extends StatelessWidget {
+  const _LoginArt();
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(fit: StackFit.expand, children: [
+        const CustomPaint(painter: _WavesPainter()),
+        Positioned(
+          left: 22,
+          top: 22,
+          child: Text('atech Consultoria',
+              style: TextStyle(
+                  color: Colors.white.withOpacity(0.95),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4)),
+        ),
+        Positioned(
+          left: 22,
+          right: 22,
+          bottom: 22,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+              child: Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.white.withOpacity(0.28)),
+                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text(
+                      'Todas as maquinas dos seus clientes, o desempenho, as conversas e os chamados num lugar so.',
+                      style: TextStyle(color: Colors.white, fontSize: 18, height: 1.35)),
+                  const SizedBox(height: 14),
+                  Text('VanguardOS',
+                      style: TextStyle(
+                          color: Colors.white.withOpacity(0.95), fontWeight: FontWeight.w600)),
+                  Text('Suporte de TI da atech',
+                      style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 12)),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _WavesPainter extends CustomPainter {
+  const _WavesPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF06122B), Color(0xFF0B2A5B), Color(0xFF1F5F8B)],
+          ).createShader(rect));
+    final w = size.width, h = size.height;
+    // Faixas curvas sobrepostas, do fundo para a frente.
+    const bands = [
+      [0.10, 0.55, Color(0xFF2E6FD8), 0.35],
+      [0.22, 0.48, Color(0xFF4A8BF0), 0.40],
+      [0.34, 0.42, Color(0xFF7FB2FF), 0.35],
+      [0.46, 0.38, Color(0xFFB8D4FF), 0.30],
+    ];
+    for (final b in bands) {
+      final y0 = h * (b[0] as double), amp = h * (b[1] as double) * 0.45;
+      final color = b[2] as Color, alpha = b[3] as double;
+      final path = Path()
+        ..moveTo(-w * 0.1, h * 0.95)
+        ..cubicTo(w * 0.15, y0 + amp, w * 0.35, y0 - amp * 0.4, w * 0.62, y0 + amp * 0.35)
+        ..cubicTo(w * 0.82, y0 + amp * 0.9, w * 0.95, y0, w * 1.1, y0 - amp * 0.2)
+        ..lineTo(w * 1.1, y0 + h * 0.16)
+        ..cubicTo(w * 0.9, y0 + h * 0.12 + amp * 0.3, w * 0.7, y0 + amp * 1.3, w * 0.45, y0 + amp * 0.9)
+        ..cubicTo(w * 0.25, y0 + amp * 0.6, w * 0.1, h * 0.9, -w * 0.1, h * 1.1)
+        ..close();
+      canvas.drawPath(
+          path,
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [color.withOpacity(alpha), color.withOpacity(0.02)],
+            ).createShader(rect)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
+      canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2
+            ..color = Colors.white.withOpacity(0.18));
+    }
+    // Brilho suave no canto.
+    canvas.drawCircle(
+        Offset(w * 0.85, h * 0.18),
+        w * 0.45,
+        Paint()
+          ..shader = RadialGradient(colors: [
+            const Color(0xFF7FB2FF).withOpacity(0.35),
+            Colors.transparent,
+          ]).createShader(Rect.fromCircle(center: Offset(w * 0.85, h * 0.18), radius: w * 0.45)));
+  }
+
+  @override
+  bool shouldRepaint(covariant _WavesPainter oldDelegate) => false;
 }
 
 // ===================================================================== tecnico
@@ -382,45 +687,36 @@ class _TechViewState extends State<_TechView> {
     }
   }
 
-  int _section = 0; // 0 maquinas, 1 conversas, 2 chamados
-
   @override
   Widget build(BuildContext context) {
-    Widget tab(int i, String label, IconData icon) => Padding(
-          padding: const EdgeInsets.only(right: 6),
-          child: ChoiceChip(
-            avatar: Icon(icon, size: 16),
-            label: Text(label),
-            selected: _section == i,
-            onSelected: (_) => setState(() => _section = i),
-          ),
-        );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(children: [
-          tab(0, 'Maquinas', Icons.computer_outlined),
-          tab(1, 'Conversas', Icons.chat_bubble_outline),
-          tab(2, 'Chamados', Icons.confirmation_number_outlined),
-          const Spacer(),
-          IconButton(
-              tooltip: 'Abrir o console no navegador',
-              onPressed: () => launchUrlString('$kVgApiDefault/console'),
-              icon: Icon(VgIcons.externalLink, size: 18)),
-          IconButton(
-              tooltip: 'Sair (${widget.userName})',
-              onPressed: widget.onLogout,
-              icon: Icon(VgIcons.logOut, size: 18)),
-        ]),
-        const SizedBox(height: 8),
-        Expanded(
-          child: IndexedStack(index: _section, children: [
-            _machines(context),
-            _ChatsView(api: api),
-            _TicketsView(api: api),
+    return ValueListenableBuilder<int>(
+      valueListenable: vgSection,
+      builder: (context, section, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Text(_vgSections[section][0] as String,
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            const Spacer(),
+            IconButton(
+                tooltip: 'Abrir o console no navegador',
+                onPressed: () => launchUrlString('$kVgApiDefault/console'),
+                icon: Icon(VgIcons.externalLink, size: 18)),
+            IconButton(
+                tooltip: 'Sair (${widget.userName})',
+                onPressed: widget.onLogout,
+                icon: Icon(VgIcons.logOut, size: 18)),
           ]),
-        ),
-      ],
+          const SizedBox(height: 6),
+          Expanded(
+            child: IndexedStack(index: section, children: [
+              _machines(context),
+              _ChatsView(api: api),
+              _TicketsView(api: api),
+            ]),
+          ),
+        ],
+      ),
     );
   }
 
