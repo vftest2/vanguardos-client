@@ -17,10 +17,12 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher_string.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
 import '../../models/peer_tab_model.dart';
 import '../../models/platform_model.dart';
+import '../../models/state_model.dart';
 
 const String kVgApiDefault = 'https://srv2230365.hstgr.cloud';
 const String _kTokenOpt = 'vg-console-token';
@@ -78,25 +80,73 @@ Future<void> vgLogout({bool callServer = true}) async {
   }
 }
 
-/// Tela inteira de login (VanguardOS de tecnico ainda sem login).
-class VgLoginGate extends StatelessWidget {
+/// Tela de login como a propria janela (VanguardOS de tecnico ainda sem login): a janela encolhe para
+/// o tamanho do cartao, sem a barra de cima; minimizar/maximizar/fechar ficam no painel azul.
+class VgLoginGate extends StatefulWidget {
   const VgLoginGate({Key? key}) : super(key: key);
 
   @override
+  State<VgLoginGate> createState() => _VgLoginGateState();
+}
+
+const Size _kGateSize = Size(1120, 660);
+const Size _kHomeSize = Size(1300, 820);
+
+class _VgLoginGateState extends State<VgLoginGate> {
+  static Size? _restoreSize;
+  static bool _restoreMax = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _enter());
+    // A tela inicial restaura a posicao/tamanho salvos logo depois de abrir: encolhe de novo.
+    Future.delayed(const Duration(milliseconds: 700), () {
+      if (mounted) _enter();
+    });
+  }
+
+  Future<void> _enter() async {
+    if (!Platform.isWindows) return;
+    stateGlobal.showTabBar.value = false;
+    try {
+      if (await windowManager.isMaximized()) {
+        _restoreMax = true;
+        await windowManager.unmaximize();
+      }
+      final size = await windowManager.getSize();
+      if (size.width > _kGateSize.width + 40) _restoreSize = size;
+      if ((size.width - _kGateSize.width).abs() > 2 || (size.height - _kGateSize.height).abs() > 2) {
+        await windowManager.setSize(_kGateSize);
+        await windowManager.center();
+      }
+      setResizable(false);
+    } catch (e) {
+      debugPrint('VanguardOS: janela de login: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isWindows) {
+      final size = _restoreSize, max = _restoreMax;
+      _restoreMax = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        stateGlobal.showTabBar.value = true;
+        setResizable(true);
+        try {
+          await windowManager.setSize(size ?? _kHomeSize);
+          await windowManager.center();
+          if (max) await windowManager.maximize();
+        } catch (_) {}
+      });
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: dark
-              ? const [Color(0xFF0E1525), Color(0xFF16233D)]
-              : const [Color(0xFFEAF1FB), Color(0xFFD3E2F7)],
-        ),
-      ),
-      child: _LoginView(onLogin: vgSaveLogin),
-    );
+    return _LoginView(onLogin: vgSaveLogin, fill: true);
   }
 }
 
@@ -435,7 +485,8 @@ class _VanguardPanelState extends State<VanguardPanel> {
 class _LoginView extends StatefulWidget {
   final Future<void> Function(String token, String name) onLogin;
   final VoidCallback? onBack;
-  const _LoginView({required this.onLogin, this.onBack});
+  final bool fill; // a tela de login e a janela inteira
+  const _LoginView({required this.onLogin, this.onBack, this.fill = false});
 
   @override
   State<_LoginView> createState() => _LoginViewState();
@@ -475,6 +526,20 @@ class _LoginViewState extends State<_LoginView> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.fill) {
+      return LayoutBuilder(builder: (context, c) {
+        final wide = c.maxWidth >= 720;
+        return Container(
+          color: Colors.white,
+          padding: const EdgeInsets.all(14),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: Center(child: SingleChildScrollView(child: _form(context)))),
+            if (wide) const SizedBox(width: 14),
+            if (wide) const Expanded(child: _LoginArt(windowControls: true)),
+          ]),
+        );
+      });
+    }
     return LayoutBuilder(builder: (context, c) {
       final wide = c.maxWidth >= 720;
       return Center(
@@ -505,6 +570,8 @@ class _LoginViewState extends State<_LoginView> {
       );
     });
   }
+
+  Widget _maybeDrag(Widget child) => widget.fill ? DragToMoveArea(child: child) : child;
 
   Widget _form(BuildContext context) {
     const ink = Color(0xFF101828);
@@ -539,10 +606,10 @@ class _LoginViewState extends State<_LoginView> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Align(
+            _maybeDrag(Align(
               alignment: Alignment.centerLeft,
               child: Image.asset('assets/logo_light.png', height: 46, fit: BoxFit.contain),
-            ),
+            )),
             const SizedBox(height: 34),
             const Text('Entrar no VanguardOS',
                 style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: ink)),
@@ -630,14 +697,40 @@ class _LoginViewState extends State<_LoginView> {
 /// Lado direito do login: arte abstrata em azul (desenhada no app, sem imagem baixada) e um cartao
 /// de vidro com a frase do VanguardOS.
 class _LoginArt extends StatelessWidget {
-  const _LoginArt();
+  final bool windowControls;
+  const _LoginArt({this.windowControls = false});
+
+  Widget _winButton(IconData icon, String tip, VoidCallback onTap) => IconButton(
+        tooltip: tip,
+        onPressed: onTap,
+        splashRadius: 18,
+        icon: Icon(icon, size: 20, color: Colors.white.withOpacity(0.9)),
+      );
 
   @override
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Stack(fit: StackFit.expand, children: [
-        const CustomPaint(painter: _WavesPainter()),
+        windowControls
+            ? const DragToMoveArea(child: CustomPaint(painter: _WavesPainter()))
+            : const CustomPaint(painter: _WavesPainter()),
+        if (windowControls)
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Row(children: [
+              _winButton(Icons.remove, 'Minimizar', () => windowManager.minimize()),
+              _winButton(Icons.crop_square, 'Maximizar', () async {
+                if (await windowManager.isMaximized()) {
+                  await windowManager.unmaximize();
+                } else {
+                  await windowManager.maximize();
+                }
+              }),
+              _winButton(Icons.close, 'Fechar', () => windowManager.close()),
+            ]),
+          ),
         Positioned(
           left: 22,
           top: 22,
