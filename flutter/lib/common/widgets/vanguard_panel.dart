@@ -382,6 +382,48 @@ class _TechViewState extends State<_TechView> {
     }
   }
 
+  int _section = 0; // 0 maquinas, 1 conversas, 2 chamados
+
+  @override
+  Widget build(BuildContext context) {
+    Widget tab(int i, String label, IconData icon) => Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: ChoiceChip(
+            avatar: Icon(icon, size: 16),
+            label: Text(label),
+            selected: _section == i,
+            onSelected: (_) => setState(() => _section = i),
+          ),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          tab(0, 'Maquinas', Icons.computer_outlined),
+          tab(1, 'Conversas', Icons.chat_bubble_outline),
+          tab(2, 'Chamados', Icons.confirmation_number_outlined),
+          const Spacer(),
+          IconButton(
+              tooltip: 'Abrir o console no navegador',
+              onPressed: () => launchUrlString('$kVgApiDefault/console'),
+              icon: Icon(VgIcons.externalLink, size: 18)),
+          IconButton(
+              tooltip: 'Sair (${widget.userName})',
+              onPressed: widget.onLogout,
+              icon: Icon(VgIcons.logOut, size: 18)),
+        ]),
+        const SizedBox(height: 8),
+        Expanded(
+          child: IndexedStack(index: _section, children: [
+            _machines(context),
+            _ChatsView(api: api),
+            _TicketsView(api: api),
+          ]),
+        ),
+      ],
+    );
+  }
+
   bool _needsAttention(Map<String, dynamic> d) {
     final p = d['perf'] as Map?;
     return d['support_ticket_id'] != null ||
@@ -392,8 +434,7 @@ class _TechViewState extends State<_TechView> {
         (_num(p?['disk']) ?? 0) >= 95;
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _machines(BuildContext context) {
     final q = _query.toLowerCase();
     final rows = _devices.where((d) {
       if (_onlyAttention && !_needsAttention(d)) return false;
@@ -458,14 +499,6 @@ class _TechViewState extends State<_TechView> {
                 _load();
               },
               icon: Icon(VgIcons.refresh, size: 18)),
-          IconButton(
-              tooltip: 'Abrir o console no navegador',
-              onPressed: () => launchUrlString('$kVgApiDefault/console'),
-              icon: Icon(VgIcons.externalLink, size: 18)),
-          IconButton(
-              tooltip: 'Sair (${widget.userName})',
-              onPressed: widget.onLogout,
-              icon: Icon(VgIcons.logOut, size: 18)),
         ]),
         const SizedBox(height: 6),
         Wrap(spacing: 14, children: [
@@ -1050,6 +1083,688 @@ class _Bubble extends StatelessWidget {
         ]),
       ),
     );
+  }
+}
+
+// ===================================================================== conversas
+
+String _kindText(Map m) {
+  final body = (m['body'] ?? '').toString();
+  if (body.isNotEmpty) return body;
+  const kinds = {
+    'image': '[imagem]',
+    'audio': '[audio]',
+    'video': '[video]',
+    'document': '[documento]',
+    'sticker': '[figurinha]',
+    'location': '[localizacao]',
+  };
+  return kinds[m['kind']] ?? '[${m['kind'] ?? 'mensagem'}]';
+}
+
+Widget _splitPane(BuildContext context, Widget list, Widget detail) {
+  return LayoutBuilder(builder: (context, c) {
+    final listWidth = c.maxWidth < 700 ? c.maxWidth * 0.42 : 300.0;
+    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SizedBox(width: listWidth, child: list),
+      VerticalDivider(width: 1, color: Theme.of(context).dividerColor),
+      Expanded(child: detail),
+    ]);
+  });
+}
+
+class _ChatsView extends StatefulWidget {
+  final _Api api;
+  const _ChatsView({required this.api});
+
+  @override
+  State<_ChatsView> createState() => _ChatsViewState();
+}
+
+class _ChatsViewState extends State<_ChatsView> {
+  List<Map<String, dynamic>> _contacts = [];
+  Map<String, dynamic>? _mine; // WhatsApp do tecnico logado
+  bool _onlyClients = true;
+  String _query = '';
+  String _error = '';
+  bool _loading = true;
+  String? _openId;
+  String? _openStamp; // last_message_at da conversa aberta, para so recarregar quando mudar
+  Map<String, dynamic>? _conv;
+  bool _convLoading = false;
+  Timer? _timer;
+  Timer? _debounce;
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _debounce?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final params = <String>[];
+      if (_onlyClients) params.add('monitored=true');
+      if (_query.trim().isNotEmpty) params.add('q=${Uri.encodeQueryComponent(_query.trim())}');
+      final r = await widget.api(
+          'GET', '/api/wa/contacts${params.isEmpty ? '' : '?${params.join('&')}'}');
+      Map<String, dynamic>? mine;
+      try {
+        final s = await widget.api('GET', '/api/wa/sessions');
+        mine = s['mine'] == null ? null : Map<String, dynamic>.from(s['mine'] as Map);
+      } catch (_) {}
+      if (!mounted) return;
+      final list = (r as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      setState(() {
+        _contacts = list;
+        _mine = mine;
+        _error = '';
+        _loading = false;
+      });
+      // Conversa aberta: so busca de novo se chegou mensagem (cada leitura fica na auditoria).
+      if (_openId != null) {
+        final c = list.where((x) => x['id'].toString() == _openId).toList();
+        if (c.isNotEmpty && c.first['last_message_at']?.toString() != _openStamp) {
+          _openConversation(c.first, quiet: true);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openConversation(Map<String, dynamic> c, {bool quiet = false}) async {
+    final id = c['id'].toString();
+    setState(() {
+      if (!quiet) _conv = null;
+      _openId = id;
+      _openStamp = c['last_message_at']?.toString();
+      _convLoading = !quiet;
+    });
+    try {
+      final r = await widget.api('GET', '/api/wa/contacts/$id/messages?limit=300');
+      if (!mounted || _openId != id) return;
+      setState(() {
+        _conv = Map<String, dynamic>.from(r as Map);
+        _convLoading = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _convLoading = false);
+        showToast(e.toString());
+      }
+    }
+  }
+
+  Future<void> _setMonitored(Map<String, dynamic> c, bool v) async {
+    try {
+      await widget.api('PATCH', '/api/wa/contacts/${c['id']}', body: {'is_monitored': v});
+      showToast(v
+          ? 'Mensagens deste contato passam a ser guardadas.'
+          : 'Este contato deixou de ser guardado.');
+      await _load();
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  String _name(Map c) {
+    final n = (c['display_name'] ?? '').toString();
+    return n.isNotEmpty ? n : (c['phone'] ?? 'Contato').toString();
+  }
+
+  Widget _status(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    final m = _mine;
+    String text;
+    Color color = hint;
+    if (m == null) {
+      text = 'Seu WhatsApp nao esta conectado. Conecte pelo console (aba WhatsApp) com o QR Code.';
+      color = const Color(0xFFD68910);
+    } else if (m['status'] == 'connected') {
+      text = 'Seu WhatsApp ${m['phone'] ?? ''} esta conectado.';
+      color = const Color(0xFF2E8B57);
+    } else {
+      text = 'Seu WhatsApp esta ${m['status'] ?? 'desconectado'}. Reconecte pelo console.';
+      color = const Color(0xFFD68910);
+    }
+    return Text(text, style: TextStyle(fontSize: 12, color: color));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    final list = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SizedBox(
+        height: 34,
+        child: TextField(
+          decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: Icon(VgIcons.search, size: 16),
+              hintText: 'Buscar contato, telefone ou empresa'),
+          onChanged: (v) {
+            _query = v;
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 400), _load);
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(children: [
+        FilterChip(
+          label: const Text('So clientes'),
+          selected: _onlyClients,
+          tooltip: 'So os contatos marcados como cliente tem as mensagens guardadas',
+          onSelected: (v) {
+            setState(() => _onlyClients = v);
+            _load();
+          },
+        ),
+        const Spacer(),
+        IconButton(
+            tooltip: 'Atualizar',
+            onPressed: _load,
+            icon: Icon(VgIcons.refresh, size: 18)),
+      ]),
+      Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: _status(context)),
+      if (_error.isNotEmpty)
+        Text(_error, style: const TextStyle(color: Color(0xFFC0392B))),
+      Expanded(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _contacts.isEmpty
+                ? Center(
+                    child: Text(
+                        _onlyClients
+                            ? 'Nenhum cliente com conversa ainda. Marque contatos como cliente para guardar as mensagens.'
+                            : 'Nenhum contato.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: hint)))
+                : ListView.builder(
+                    itemCount: _contacts.length,
+                    itemBuilder: (context, i) {
+                      final c = _contacts[i];
+                      final selected = c['id'].toString() == _openId;
+                      final group = c['is_group'] == true;
+                      return Material(
+                        color: selected
+                            ? Theme.of(context).colorScheme.primary.withOpacity(0.12)
+                            : Colors.transparent,
+                        child: ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            child: Icon(group ? Icons.groups_outlined : Icons.person_outline,
+                                size: 18),
+                          ),
+                          title: Text(_name(c),
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Text(
+                              [
+                                if (c['company'] != null) c['company'],
+                                if (c['is_monitored'] != true) 'nao guardado',
+                                '${c['messages']} msg',
+                              ].join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5)),
+                          trailing: Text(_fmtDate(c['last_message_at']),
+                              style: TextStyle(fontSize: 11, color: hint)),
+                          onTap: () => _openConversation(c),
+                        ),
+                      );
+                    }),
+      ),
+    ]);
+
+    final open = _contacts.where((x) => x['id'].toString() == _openId).toList();
+    final contact = open.isEmpty ? null : open.first;
+    final msgs = (_conv?['messages'] as List?) ?? const [];
+    Widget detail;
+    if (_openId == null) {
+      detail = Center(
+          child: Text('Escolha uma conversa ao lado.', style: TextStyle(color: hint)));
+    } else if (_convLoading) {
+      detail = const Center(child: CircularProgressIndicator());
+    } else {
+      final monitored = (contact ?? _conv?['contact'])?['is_monitored'] == true;
+      detail = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 4, 6),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(_name(contact ?? (_conv?['contact'] as Map? ?? {})),
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+                Text(
+                    [
+                      contact?['phone'] ?? _conv?['contact']?['phone'],
+                      contact?['company'],
+                    ].where((e) => e != null).join(' · '),
+                    style: TextStyle(fontSize: 12, color: hint)),
+              ]),
+            ),
+            Text('Guardar mensagens', style: TextStyle(fontSize: 12, color: hint)),
+            Switch(
+              value: monitored,
+              onChanged: contact == null ? null : (v) => _setMonitored(contact, v),
+            ),
+          ]),
+        ),
+        Divider(height: 1, color: Theme.of(context).dividerColor),
+        Expanded(
+          child: msgs.isEmpty
+              ? Center(
+                  child: Text(
+                      monitored
+                          ? 'Nenhuma mensagem guardada ainda.'
+                          : 'Este contato nao esta marcado como cliente: as mensagens dele nao sao guardadas.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: hint)))
+              : ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  itemCount: msgs.length,
+                  itemBuilder: (context, i) {
+                    final m = msgs[i] as Map;
+                    final mine = m['from_me'] == true;
+                    final who = mine
+                        ? (m['technician'] ?? 'tecnico')
+                        : (m['sender'] ?? _name(contact ?? {}));
+                    return _Bubble(
+                        text: _kindText(m), meta: '${_fmtDate(m['sent_at'])} · $who', mine: mine);
+                  }),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+          child: Text(
+              'Para responder, use o WhatsApp no celular: a resposta aparece aqui em seguida.',
+              style: TextStyle(fontSize: 11.5, color: hint)),
+        ),
+      ]);
+    }
+    return _splitPane(context, list, detail);
+  }
+}
+
+// ===================================================================== chamados
+
+const Map<String, String> _ticketStatusTech = {
+  'open': 'Pendente',
+  'in_progress': 'Em atendimento',
+  'awaiting_approval': 'Aguardando aprovacao',
+  'closed': 'Encerrado',
+};
+
+const Map<String, Color> _ticketStatusColor = {
+  'open': Color(0xFFC0392B),
+  'in_progress': Color(0xFF1F5F8B),
+  'awaiting_approval': Color(0xFFD68910),
+  'closed': Color(0xFF8E8E8E),
+};
+
+const Map<String, String> _ticketSource = {
+  'whatsapp': 'WhatsApp',
+  'client': 'pelo VanguardOS',
+  'alert': 'alerta',
+  'manual': 'manual',
+};
+
+class _TicketsView extends StatefulWidget {
+  final _Api api;
+  const _TicketsView({required this.api});
+
+  @override
+  State<_TicketsView> createState() => _TicketsViewState();
+}
+
+class _TicketsViewState extends State<_TicketsView> {
+  List<Map<String, dynamic>> _tickets = [];
+  bool _onlyActive = true;
+  String _query = '';
+  String _error = '';
+  bool _loading = true;
+  String? _openId;
+  Map<String, dynamic>? _detail;
+  bool _detailLoading = false;
+  bool _busy = false;
+  final _reply = TextEditingController();
+  Timer? _timer;
+  Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _debounce?.cancel();
+    _reply.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final params = ['status=${_onlyActive ? 'active' : 'all'}'];
+      if (_query.trim().isNotEmpty) params.add('q=${Uri.encodeQueryComponent(_query.trim())}');
+      final r = await widget.api('GET', '/api/tickets?${params.join('&')}');
+      if (!mounted) return;
+      final list = (r as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      // Mais recentes primeiro.
+      list.sort((a, b) => (b['opened_at'] ?? '').toString().compareTo((a['opened_at'] ?? '').toString()));
+      setState(() {
+        _tickets = list;
+        _error = '';
+        _loading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _open(String id, {bool quiet = false}) async {
+    setState(() {
+      _openId = id;
+      if (!quiet) {
+        _detail = null;
+        _detailLoading = true;
+      }
+    });
+    try {
+      final r = await widget.api('GET', '/api/tickets/$id');
+      if (!mounted || _openId != id) return;
+      setState(() {
+        _detail = Map<String, dynamic>.from(r as Map);
+        _detailLoading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _detailLoading = false);
+        showToast(e.toString());
+      }
+    }
+  }
+
+  Future<void> _patch(Map<String, Object?> body) async {
+    if (_openId == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.api('PATCH', '/api/tickets/$_openId', body: body);
+      await _open(_openId!, quiet: true);
+      await _load();
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sendReply() async {
+    final text = _reply.text.trim();
+    if (text.isEmpty || _openId == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.api('POST', '/api/tickets/$_openId/reply', body: {'text': text});
+      _reply.clear();
+      await _open(_openId!, quiet: true);
+      await _load();
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  bool _isNew(Map t) {
+    try {
+      return DateTime.now().difference(DateTime.parse(t['opened_at'].toString())).inHours < 24;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hint = Theme.of(context).hintColor;
+    final list = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SizedBox(
+        height: 34,
+        child: TextField(
+          decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: Icon(VgIcons.search, size: 16),
+              hintText: 'Buscar numero, titulo, empresa'),
+          onChanged: (v) {
+            _query = v;
+            _debounce?.cancel();
+            _debounce = Timer(const Duration(milliseconds: 400), _load);
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(children: [
+        ChoiceChip(
+            label: const Text('Ativos'),
+            selected: _onlyActive,
+            onSelected: (_) {
+              setState(() => _onlyActive = true);
+              _load();
+            }),
+        const SizedBox(width: 6),
+        ChoiceChip(
+            label: const Text('Todos'),
+            selected: !_onlyActive,
+            onSelected: (_) {
+              setState(() => _onlyActive = false);
+              _load();
+            }),
+        const Spacer(),
+        IconButton(
+            tooltip: 'Atualizar', onPressed: _load, icon: Icon(VgIcons.refresh, size: 18)),
+      ]),
+      if (_error.isNotEmpty)
+        Text(_error, style: const TextStyle(color: Color(0xFFC0392B))),
+      Expanded(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _tickets.isEmpty
+                ? Center(child: Text('Nenhum chamado.', style: TextStyle(color: hint)))
+                : ListView.builder(
+                    itemCount: _tickets.length,
+                    itemBuilder: (context, i) {
+                      final t = _tickets[i];
+                      final id = t['id'].toString();
+                      final st = t['status']?.toString() ?? '';
+                      final who = [t['company'], t['contact'] ?? t['device']]
+                          .where((e) => e != null)
+                          .join(' · ');
+                      return Material(
+                        color: id == _openId
+                            ? Theme.of(context).colorScheme.primary.withOpacity(0.12)
+                            : Colors.transparent,
+                        child: ListTile(
+                          dense: true,
+                          title: Row(children: [
+                            Text('#${t['number']} ',
+                                style: TextStyle(color: hint, fontSize: 12)),
+                            Expanded(
+                                child: Text(t['title']?.toString() ?? '',
+                                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          ]),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Wrap(spacing: 6, runSpacing: 2, children: [
+                              _badge(_ticketStatusTech[st] ?? st,
+                                  _ticketStatusColor[st] ?? Colors.grey),
+                              if (_isNew(t)) _badge('novo', const Color(0xFF2E8B57)),
+                              Text(
+                                  [
+                                    if (who.isNotEmpty) who,
+                                    _ticketSource[t['source']] ?? t['source'],
+                                    _fmtDate(t['opened_at']),
+                                  ].join(' · '),
+                                  style: const TextStyle(fontSize: 11.5)),
+                            ]),
+                          ),
+                          onTap: () => _open(id),
+                        ),
+                      );
+                    }),
+      ),
+    ]);
+
+    Widget detail;
+    if (_openId == null) {
+      detail = Center(child: Text('Escolha um chamado ao lado.', style: TextStyle(color: hint)));
+    } else if (_detailLoading || _detail == null) {
+      detail = const Center(child: CircularProgressIndicator());
+    } else {
+      final t = Map<String, dynamic>.from(_detail!['ticket'] as Map);
+      final st = t['status']?.toString() ?? '';
+      final wa = (_detail!['messages'] as List?) ?? const [];
+      final sup = (_detail!['support_messages'] as List?) ?? const [];
+      final events = (_detail!['events'] as List?) ?? const [];
+      // WhatsApp e aba de suporte numa linha do tempo so.
+      final bubbles = <Map<String, dynamic>>[
+        for (final m in wa)
+          {
+            'at': m['sent_at'],
+            'mine': m['from_me'] == true,
+            'text': _kindText(m as Map),
+            'who': m['from_me'] == true
+                ? (m['technician'] ?? 'tecnico')
+                : (m['sender'] ?? t['contact'] ?? 'cliente'),
+            'via': 'WhatsApp',
+          },
+        for (final m in sup)
+          {
+            'at': m['at'],
+            'mine': m['from_client'] != true,
+            'text': m['body'].toString(),
+            'who': m['author'] ?? (m['from_client'] == true ? 'cliente' : 'tecnico'),
+            'via': 'VanguardOS',
+          },
+      ]..sort((a, b) => (a['at'] ?? '').toString().compareTo((b['at'] ?? '').toString()));
+      final canReply = t['source'] == 'client' && st != 'closed';
+      detail = ListView(padding: const EdgeInsets.fromLTRB(14, 0, 8, 12), children: [
+        Text('#${t['number']} ${t['title']}',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        const SizedBox(height: 4),
+        Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          _badge(_ticketStatusTech[st] ?? st, _ticketStatusColor[st] ?? Colors.grey),
+          Text(
+              [
+                t['company'],
+                t['contact'] ?? t['contact_phone'],
+                t['device'],
+                _ticketSource[t['source']] ?? t['source'],
+                'aberto ${_fmtDate(t['opened_at'])}',
+                t['assigned'] == null ? 'sem responsavel' : 'com ${t['assigned']}',
+              ].where((e) => e != null).join(' · '),
+              style: TextStyle(fontSize: 12, color: hint)),
+        ]),
+        if ((t['summary'] ?? '').toString().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SelectableText(t['summary'].toString()),
+          ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          if (st != 'closed' && t['assigned'] == null)
+            ElevatedButton(
+                onPressed: _busy ? null : () => _patch({'assign_to_me': true}),
+                child: const Text('Assumir')),
+          if (st == 'open' && t['assigned'] != null)
+            OutlinedButton(
+                onPressed: _busy ? null : () => _patch({'status': 'in_progress'}),
+                child: const Text('Em atendimento')),
+          if (st != 'closed')
+            OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _patch({'status': 'closed', 'note': 'encerrado pelo cliente VanguardOS do tecnico'}),
+                child: const Text('Encerrar')),
+          if (st == 'closed')
+            OutlinedButton(
+                onPressed: _busy ? null : () => _patch({'status': 'in_progress', 'note': 'reaberto'}),
+                child: const Text('Reabrir')),
+        ]),
+        const SizedBox(height: 10),
+        const Text('Conversa', style: TextStyle(fontWeight: FontWeight.w600)),
+        if (bubbles.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('Nenhuma mensagem ligada a este chamado.', style: TextStyle(color: hint)),
+          )
+        else
+          ...bubbles.map((b) => _Bubble(
+              text: b['text'].toString(),
+              meta: '${_fmtDate(b['at'])} · ${b['who']} · ${b['via']}',
+              mine: b['mine'] == true)),
+        if (canReply)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _reply,
+                  decoration: const InputDecoration(
+                      isDense: true, hintText: 'Responder (aparece no VanguardOS do cliente)'),
+                  onSubmitted: (_) => _sendReply(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton(onPressed: _busy ? null : _sendReply, child: const Text('Enviar')),
+            ]),
+          ),
+        if (events.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text('Historico', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          ...events.map((e) {
+            final who = e['user_name'] ??
+                (e['actor'] == 'ai' ? 'IA' : e['actor'] == 'system' ? 'sistema' : 'tecnico');
+            final change = e['to_status'] != null
+                ? '${_ticketStatusTech[e['from_status']] ?? e['from_status'] ?? '-'} -> ${_ticketStatusTech[e['to_status']] ?? e['to_status']}'
+                : (e['kind'] ?? '').toString();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                  '${_fmtDate(e['at'])} · $who · $change${e['reason'] != null ? ' - ${e['reason']}' : ''}',
+                  style: TextStyle(fontSize: 12, color: hint)),
+            );
+          }),
+        ],
+      ]);
+    }
+    return _splitPane(context, list, detail);
   }
 }
 
