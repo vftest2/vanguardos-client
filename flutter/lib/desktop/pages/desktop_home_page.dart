@@ -60,6 +60,17 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
+    // VanguardOS de tecnico: antes do login so aparece a tela de entrar (nada de ID, senha ou maquinas).
+    if (vgLoginRequired()) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: vgTechLoggedIn,
+        builder: (context, logged, _) => logged ? _home(isIncomingOnly) : const VgLoginGate(),
+      );
+    }
+    return _home(isIncomingOnly);
+  }
+
+  Widget _home(bool isIncomingOnly) {
     return _buildBlock(
         child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -94,6 +105,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
       if (!isIncomingOnly) const VgSidebarNav(),
+      if (!isIncomingOnly) const VgUpdateCard(),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -584,8 +596,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       String? link,
       bool? closeButton,
       String? closeOption}) {
+    // VanguardOS: os cartoes de ajuda ficam escondidos, menos os de instalar/atualizar este computador.
     if (bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y' &&
-        content != 'install_daemon_tip') {
+        content != 'install_daemon_tip' &&
+        content != 'install_tip' &&
+        content != 'Your installation is lower version.') {
       return const SizedBox();
     }
     void closeCard() async {
@@ -701,6 +716,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
+    vgInitSession();
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();

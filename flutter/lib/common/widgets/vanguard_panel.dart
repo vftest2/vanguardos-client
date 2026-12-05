@@ -9,9 +9,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher_string.dart';
@@ -34,6 +36,162 @@ const List<List<Object>> _vgSections = [
   ['Conversas', Icons.chat_bubble_outline],
   ['Chamados', Icons.confirmation_number_outlined],
 ];
+
+const String _kVgBuild = String.fromEnvironment('VG_BUILD'); // tag do release, posta pelo CI
+
+bool? _vgGateCache;
+
+bool _isQuickSupport() {
+  // O executavel empacotado repassa o proprio nome nesta variavel (libs/portable).
+  final n = (Platform.environment['RUSTDESK_APPNAME'] ?? '').toLowerCase();
+  return n.contains('-qs-') || n.contains('-qs.exe') || n.contains('_qs.exe');
+}
+
+/// Tela de login antes de tudo so no VanguardOS de tecnico: fora do suporte rapido e sem a chave de
+/// suporte que o agente grava nas maquinas de cliente (essas mostram o ID e o "Falar com o suporte").
+bool vgLoginRequired() => _vgGateCache ??= Platform.isWindows &&
+    !bind.isIncomingOnly() &&
+    !_isQuickSupport() &&
+    _readSupportKey() == null;
+
+void vgInitSession() {
+  vgTechLoggedIn.value = bind.mainGetLocalOption(key: _kTokenOpt).isNotEmpty;
+}
+
+Future<void> vgSaveLogin(String token, String name) async {
+  await bind.mainSetLocalOption(key: _kTokenOpt, value: token);
+  await bind.mainSetLocalOption(key: _kUserOpt, value: name);
+  vgSection.value = 0;
+  gFFI.peerTabModel.setCurrentTab(kVanguardTabIndex);
+  vgTechLoggedIn.value = true;
+}
+
+Future<void> vgLogout({bool callServer = true}) async {
+  final tok = bind.mainGetLocalOption(key: _kTokenOpt);
+  await bind.mainSetLocalOption(key: _kTokenOpt, value: '');
+  await bind.mainSetLocalOption(key: _kUserOpt, value: '');
+  vgTechLoggedIn.value = false;
+  if (callServer && tok.isNotEmpty) {
+    try {
+      await _request('POST', '$kVgApiDefault/api/auth/logout', {'Authorization': 'Bearer $tok'});
+    } catch (_) {}
+  }
+}
+
+/// Tela inteira de login (VanguardOS de tecnico ainda sem login).
+class VgLoginGate extends StatelessWidget {
+  const VgLoginGate({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF0E1525), Color(0xFF16233D)]
+              : const [Color(0xFFEAF1FB), Color(0xFFD3E2F7)],
+        ),
+      ),
+      child: _LoginView(onLogin: vgSaveLogin),
+    );
+  }
+}
+
+/// Aviso de versao nova no VanguardOS instalado (o de tecnico nao tem agente para atualizar sozinho).
+class VgUpdateCard extends StatefulWidget {
+  const VgUpdateCard({Key? key}) : super(key: key);
+
+  @override
+  State<VgUpdateCard> createState() => _VgUpdateCardState();
+}
+
+class _VgUpdateCardState extends State<VgUpdateCard> {
+  Map<String, dynamic>? _release;
+  bool _busy = false;
+  String _msg = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isWindows && bind.mainIsInstalled() && _kVgBuild.startsWith('vg-')) _check();
+  }
+
+  Future<void> _check() async {
+    try {
+      final r = await _request('GET', '$kVgApiDefault/agent/client.json', {});
+      final rel = Map<String, dynamic>.from(r as Map);
+      if ((rel['version'] ?? '').toString().isNotEmpty && 'vg-${rel['version']}' != _kVgBuild) {
+        if (mounted) setState(() => _release = rel);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _update() async {
+    final rel = _release;
+    if (rel == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _msg = 'Baixando...';
+    });
+    try {
+      final url = rel['url'].toString(), want = rel['sha256'].toString().toLowerCase();
+      if (!url.startsWith('https://')) throw VgError('endereco de download invalido');
+      final resp = await http.get(Uri.parse(url)).timeout(const Duration(minutes: 5));
+      if (resp.statusCode != 200) throw VgError('download falhou (${resp.statusCode})');
+      final bytes = resp.bodyBytes;
+      final got = await Isolate.run(() => sha256.convert(bytes).toString());
+      // O instalador nao e assinado: so roda se for exatamente o publicado no servidor.
+      if (got != want) throw VgError('o arquivo baixado nao confere com o servidor');
+      final file = File('${Directory.systemTemp.path}\\VanguardOS-atualizacao.exe');
+      await file.writeAsBytes(bytes, flush: true);
+      setState(() => _msg = 'Aceite o pedido de administrador. O VanguardOS fecha, atualiza e volta.');
+      await Process.start('powershell.exe', [
+        '-NoProfile',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        "Start-Process -FilePath '${file.path}' -ArgumentList '--silent-install' -Verb RunAs",
+      ]);
+    } catch (e) {
+      if (mounted) setState(() => _msg = 'Nao foi possivel atualizar: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rel = _release;
+    if (rel == null) return const SizedBox.shrink();
+    final primary = Theme.of(context).colorScheme.primary;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 16, 12, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: primary.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: primary.withOpacity(0.35)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Nova versao do VanguardOS', style: TextStyle(fontWeight: FontWeight.w600, color: primary)),
+        const SizedBox(height: 2),
+        Text('Versao ${rel['version']} disponivel.', style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 8),
+        ElevatedButton(
+            onPressed: _busy ? null : _update,
+            child: Text(_busy ? 'Atualizando...' : 'Atualizar agora')),
+        if (_msg.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(_msg, style: const TextStyle(fontSize: 11.5)),
+          ),
+      ]),
+    );
+  }
+}
 
 class VgSidebarNav extends StatefulWidget {
   const VgSidebarNav({Key? key}) : super(key: key);
@@ -234,67 +392,41 @@ class VanguardPanel extends StatefulWidget {
 }
 
 class _VanguardPanelState extends State<VanguardPanel> {
-  String _token = '';
-  String _userName = '';
   _SupportKey? _support;
   bool _showLogin = false;
 
   @override
   void initState() {
     super.initState();
-    _token = bind.mainGetLocalOption(key: _kTokenOpt);
-    _userName = bind.mainGetLocalOption(key: _kUserOpt);
     _support = _readSupportKey();
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => vgTechLoggedIn.value = _token.isNotEmpty);
-  }
-
-  Future<void> _onLogin(String token, String name) async {
-    await bind.mainSetLocalOption(key: _kTokenOpt, value: token);
-    await bind.mainSetLocalOption(key: _kUserOpt, value: name);
-    setState(() {
-      _token = token;
-      _userName = name;
-      _showLogin = false;
-    });
-    vgSection.value = 0;
-    vgTechLoggedIn.value = true;
-  }
-
-  Future<void> _onLogout({bool callServer = true}) async {
-    final tok = _token;
-    await bind.mainSetLocalOption(key: _kTokenOpt, value: '');
-    await bind.mainSetLocalOption(key: _kUserOpt, value: '');
-    setState(() {
-      _token = '';
-      _userName = '';
-    });
-    vgTechLoggedIn.value = false;
-    if (callServer && tok.isNotEmpty) {
-      try {
-        await _request('POST', '$kVgApiDefault/api/auth/logout',
-            {'Authorization': 'Bearer $tok'});
-      } catch (_) {}
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_token.isNotEmpty) {
-      return _TechView(
-          token: _token,
-          userName: _userName,
-          onLogout: () => _onLogout(),
-          onExpired: () => _onLogout(callServer: false));
-    }
-    if (_support != null && !_showLogin) {
-      return _SupportView(
-          support: _support!,
-          onTechLogin: () => setState(() => _showLogin = true));
-    }
-    return _LoginView(
-        onLogin: _onLogin,
-        onBack: _support == null ? null : () => setState(() => _showLogin = false));
+    return ValueListenableBuilder<bool>(
+      valueListenable: vgTechLoggedIn,
+      builder: (context, logged, _) {
+        final token = bind.mainGetLocalOption(key: _kTokenOpt);
+        if (logged && token.isNotEmpty) {
+          return _TechView(
+              key: ValueKey(token),
+              token: token,
+              userName: bind.mainGetLocalOption(key: _kUserOpt),
+              onLogout: () => vgLogout(),
+              onExpired: () => vgLogout(callServer: false));
+        }
+        if (_support != null && !_showLogin) {
+          return _SupportView(
+              support: _support!, onTechLogin: () => setState(() => _showLogin = true));
+        }
+        return _LoginView(
+            onLogin: (t, n) async {
+              await vgSaveLogin(t, n);
+              if (mounted) setState(() => _showLogin = false);
+            },
+            onBack: _support == null ? null : () => setState(() => _showLogin = false));
+      },
+    );
   }
 }
 
@@ -623,10 +755,12 @@ class _TechView extends StatefulWidget {
   final VoidCallback onLogout;
   final VoidCallback onExpired;
   const _TechView(
-      {required this.token,
+      {Key? key,
+      required this.token,
       required this.userName,
       required this.onLogout,
-      required this.onExpired});
+      required this.onExpired})
+      : super(key: key);
 
   @override
   State<_TechView> createState() => _TechViewState();

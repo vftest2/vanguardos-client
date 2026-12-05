@@ -973,7 +973,9 @@ def build_flutter_windows(version, features, skip_portable_pack):
             print("cargo build failed, please check rust source code.")
             exit(-1)
     os.chdir('flutter')
-    system2('flutter build windows --release')
+    # VanguardOS: a tag do release (vg-x.y.z-n) vai para o app, que compara com o servidor para avisar de versao nova.
+    vg_build = os.environ.get('VG_BUILD', '')
+    system2('flutter build windows --release' + (f' --dart-define=VG_BUILD={vg_build}' if vg_build else ''))
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
