@@ -1135,6 +1135,8 @@ class _ChatsViewState extends State<_ChatsView> {
   Timer? _timer;
   Timer? _debounce;
   final _scroll = ScrollController();
+  final _input = TextEditingController();
+  bool _sending = false;
 
   @override
   void initState() {
@@ -1148,6 +1150,7 @@ class _ChatsViewState extends State<_ChatsView> {
     _timer?.cancel();
     _debounce?.cancel();
     _scroll.dispose();
+    _input.dispose();
     super.dispose();
   }
 
@@ -1211,6 +1214,29 @@ class _ChatsViewState extends State<_ChatsView> {
         setState(() => _convLoading = false);
         showToast(e.toString());
       }
+    }
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    final id = _openId;
+    if (text.isEmpty || id == null || _sending) return;
+    setState(() => _sending = true);
+    try {
+      await widget.api('POST', '/api/wa/contacts/$id/send', body: {'text': text});
+      _input.clear();
+      final c = _contacts.where((x) => x['id'].toString() == id).toList();
+      if (c.isNotEmpty) await _openConversation(c.first, quiet: true);
+      // O gateway envia em poucos segundos; atualiza para trocar "enviando" pela mensagem enviada.
+      for (final secs in const [4, 10]) {
+        Timer(Duration(seconds: secs), () {
+          if (mounted && _openId == id && c.isNotEmpty) _openConversation(c.first, quiet: true);
+        });
+      }
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -1346,6 +1372,8 @@ class _ChatsViewState extends State<_ChatsView> {
       detail = const Center(child: CircularProgressIndicator());
     } else {
       final monitored = (contact ?? _conv?['contact'])?['is_monitored'] == true;
+      final connected = _mine?['status'] == 'connected';
+      final queued = (_conv?['outbox'] as List?) ?? const [];
       detail = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 4, 6),
@@ -1371,7 +1399,7 @@ class _ChatsViewState extends State<_ChatsView> {
         ),
         Divider(height: 1, color: Theme.of(context).dividerColor),
         Expanded(
-          child: msgs.isEmpty
+          child: msgs.isEmpty && queued.isEmpty
               ? Center(
                   child: Text(
                       monitored
@@ -1382,8 +1410,18 @@ class _ChatsViewState extends State<_ChatsView> {
               : ListView.builder(
                   controller: _scroll,
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  itemCount: msgs.length,
+                  itemCount: msgs.length + queued.length,
                   itemBuilder: (context, i) {
+                    if (i >= msgs.length) {
+                      final o = queued[i - msgs.length] as Map;
+                      final err = o['error'];
+                      return _Bubble(
+                          text: o['body'].toString(),
+                          meta: err != null
+                              ? '${_fmtDate(o['created_at'])} · ${err.toString()}'
+                              : '${_fmtDate(o['created_at'])} · enviando...',
+                          mine: true);
+                    }
                     final m = msgs[i] as Map;
                     final mine = m['from_me'] == true;
                     final who = mine
@@ -1395,9 +1433,31 @@ class _ChatsViewState extends State<_ChatsView> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-          child: Text(
-              'Para responder, use o WhatsApp no celular: a resposta aparece aqui em seguida.',
-              style: TextStyle(fontSize: 11.5, color: hint)),
+          child: !monitored
+              ? Text('Ligue "Guardar mensagens" para conversar com este contato por aqui.',
+                  style: TextStyle(fontSize: 11.5, color: hint))
+              : !connected
+                  ? const Text(
+                      'Seu WhatsApp nao esta conectado: conecte pelo console (QR Code) para enviar por aqui.',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFFD68910)))
+                  : Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _input,
+                          maxLength: 4000,
+                          decoration: const InputDecoration(
+                              isDense: true,
+                              counterText: '',
+                              hintText: 'Mensagem pelo seu WhatsApp (Enter envia)'),
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _send(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                          onPressed: _sending ? null : _send,
+                          child: Text(_sending ? 'Enviando...' : 'Enviar')),
+                    ]),
         ),
       ]);
     }
@@ -1529,9 +1589,15 @@ class _TicketsViewState extends State<_TicketsView> {
   Future<void> _sendReply() async {
     final text = _reply.text.trim();
     if (text.isEmpty || _openId == null || _busy) return;
+    final t = _detail?['ticket'] as Map?;
     setState(() => _busy = true);
     try {
-      await widget.api('POST', '/api/tickets/$_openId/reply', body: {'text': text});
+      if (t?['source'] == 'client') {
+        await widget.api('POST', '/api/tickets/$_openId/reply', body: {'text': text});
+      } else {
+        await widget.api('POST', '/api/wa/contacts/${t?['contact_id']}/send', body: {'text': text});
+        showToast('Mensagem enviada pelo seu WhatsApp; aparece na conversa em instantes.');
+      }
       _reply.clear();
       await _open(_openId!, quiet: true);
       await _load();
@@ -1672,7 +1738,8 @@ class _TicketsViewState extends State<_TicketsView> {
             'via': 'VanguardOS',
           },
       ]..sort((a, b) => (a['at'] ?? '').toString().compareTo((b['at'] ?? '').toString()));
-      final canReply = t['source'] == 'client' && st != 'closed';
+      final viaWa = t['source'] != 'client' && t['contact_id'] != null;
+      final canReply = st != 'closed' && (t['source'] == 'client' || viaWa);
       detail = ListView(padding: const EdgeInsets.fromLTRB(14, 0, 8, 12), children: [
         Text('#${t['number']} ${t['title']}',
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
@@ -1735,8 +1802,11 @@ class _TicketsViewState extends State<_TicketsView> {
               Expanded(
                 child: TextField(
                   controller: _reply,
-                  decoration: const InputDecoration(
-                      isDense: true, hintText: 'Responder (aparece no VanguardOS do cliente)'),
+                  decoration: InputDecoration(
+                      isDense: true,
+                      hintText: viaWa
+                          ? 'Responder pelo seu WhatsApp'
+                          : 'Responder (aparece no VanguardOS do cliente)'),
                   onSubmitted: (_) => _sendReply(),
                 ),
               ),
