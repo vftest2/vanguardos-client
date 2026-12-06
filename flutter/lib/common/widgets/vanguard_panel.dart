@@ -90,6 +90,9 @@ class VgLoginGate extends StatefulWidget {
 }
 
 const Size _kGateSize = Size(1120, 660);
+
+/// Enquanto a tela de login e a janela inteira: fundo transparente e sem a linha de borda do Windows 10.
+final ValueNotifier<bool> vgGateActive = ValueNotifier<bool>(false);
 const Size _kHomeSize = Size(1300, 820);
 
 class _VgLoginGateState extends State<VgLoginGate> {
@@ -99,6 +102,7 @@ class _VgLoginGateState extends State<VgLoginGate> {
   @override
   void initState() {
     super.initState();
+    vgGateActive.value = true;
     WidgetsBinding.instance.addPostFrameCallback((_) => _enter());
     // A tela inicial restaura a posicao/tamanho salvos logo depois de abrir: encolhe de novo.
     Future.delayed(const Duration(milliseconds: 700), () {
@@ -121,6 +125,7 @@ class _VgLoginGateState extends State<VgLoginGate> {
         await windowManager.center();
       }
       setResizable(false);
+      await windowManager.setBackgroundColor(Colors.transparent);
     } catch (e) {
       debugPrint('VanguardOS: janela de login: $e');
     }
@@ -128,6 +133,7 @@ class _VgLoginGateState extends State<VgLoginGate> {
 
   @override
   void dispose() {
+    vgGateActive.value = false;
     if (Platform.isWindows) {
       final size = _restoreSize, max = _restoreMax;
       _restoreMax = false;
@@ -529,8 +535,17 @@ class _LoginViewState extends State<_LoginView> {
     if (widget.fill) {
       return LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth >= 720;
+        // Cantos arredondados: a janela e transparente e so o cartao branco aparece.
         return Container(
-          color: Colors.white,
+          margin: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: [
+              BoxShadow(color: Colors.black.withOpacity(0.22), blurRadius: 8, offset: const Offset(0, 2)),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
           padding: const EdgeInsets.all(14),
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Expanded(child: Center(child: SingleChildScrollView(child: _form(context)))),

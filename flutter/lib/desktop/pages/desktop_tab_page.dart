@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/vanguard_panel.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -91,9 +92,10 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
 
   @override
   Widget build(BuildContext context) {
-    final tabWidget = Container(
-        child: Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.background,
+    final tabWidget = ValueListenableBuilder<bool>(
+        valueListenable: vgGateActive,
+        builder: (context, gate, _) => Scaffold(
+            backgroundColor: gate ? Colors.transparent : Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
               tail: Offstage(

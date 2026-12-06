@@ -7,6 +7,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/vanguard_panel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
@@ -4206,11 +4207,17 @@ Widget workaroundWindowBorder(BuildContext context, Widget child) {
       )),
     ]);
   }
-  return Stack(
-    children: [
-      child,
-      ...borders,
-    ],
+  // VanguardOS: a tela de login tem cantos arredondados e fundo transparente, sem esta linha.
+  return ValueListenableBuilder<bool>(
+    valueListenable: vgGateActive,
+    builder: (context, gate, _) => gate
+        ? child
+        : Stack(
+            children: [
+              child,
+              ...borders,
+            ],
+          ),
   );
 }
 
