@@ -9,11 +9,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher_string.dart';
@@ -156,6 +156,8 @@ class _VgLoginGateState extends State<VgLoginGate> {
   }
 }
 
+String _vgSha256Hex(Uint8List bytes) => sha256.convert(bytes).toString();
+
 /// Aviso de versao nova no VanguardOS instalado (o de tecnico nao tem agente para atualizar sozinho).
 class VgUpdateCard extends StatefulWidget {
   const VgUpdateCard({Key? key}) : super(key: key);
@@ -198,7 +200,8 @@ class _VgUpdateCardState extends State<VgUpdateCard> {
       final resp = await http.get(Uri.parse(url)).timeout(const Duration(minutes: 5));
       if (resp.statusCode != 200) throw VgError('download falhou (${resp.statusCode})');
       final bytes = resp.bodyBytes;
-      final got = await Isolate.run(() => sha256.convert(bytes).toString());
+      // Funcao de nivel superior: um closure aqui levaria o widget junto para o isolate e falha.
+      final got = await compute(_vgSha256Hex, bytes);
       // O instalador nao e assinado: so roda se for exatamente o publicado no servidor.
       if (got != want) throw VgError('o arquivo baixado nao confere com o servidor');
       final file = File('${Directory.systemTemp.path}\\VanguardOS-atualizacao.exe');
@@ -212,7 +215,9 @@ class _VgUpdateCardState extends State<VgUpdateCard> {
         "Start-Process -FilePath '${file.path}' -ArgumentList '--silent-install' -Verb RunAs",
       ]);
     } catch (e) {
-      if (mounted) setState(() => _msg = 'Nao foi possivel atualizar: $e');
+      debugPrint('VanguardOS: atualizacao: $e');
+      final m = e.toString().split('\n').first;
+      if (mounted) setState(() => _msg = 'Nao foi possivel atualizar: ${m.length > 120 ? m.substring(0, 120) : m}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
