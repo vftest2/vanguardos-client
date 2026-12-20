@@ -170,23 +170,35 @@ begin
   Result := ExpandConstant('{commonappdata}\VanguardOS-Setup.log');
 end;
 
-{ Ultima linha de erro do log da instalacao, para mostrar ao cliente. }
+{ Erro da instalacao em palavras simples. O agente grava "ERRO: ..." no log antes de sair. }
 function LastError(): String;
 var
   Lines: TArrayOfString;
   I: Integer;
+  L: String;
 begin
   Result := '';
   if not LoadStringsFromFile(LogFile(), Lines) then Exit;
   for I := GetArrayLength(Lines) - 1 downto 0 do
   begin
-    if Pos('ERRO', Uppercase(Lines[I])) > 0 then
+    L := Trim(Lines[I]);
+    if Pos('ERRO:', L) > 0 then
     begin
-      Result := Trim(Lines[I]);
-      Exit;
+      Result := L;
+      Break;
     end;
-    if (Result = '') and (Trim(Lines[I]) <> '') then Result := Trim(Lines[I]);
+    if (Result = '') and (L <> '') and (Copy(L, 1, 1) <> '+') and (Pos('No linha', L) = 0) and (Pos('At line', L) = 0) then
+      Result := L;
   end;
+  if Pos('/api/agent/enroll', Result) > 0 then
+  begin
+    if Pos(' 403', Result) > 0 then
+      Result := 'Código de ativação inválido ou desativado. Volte, confira o código e tente de novo.'
+    else if Pos(' 429', Result) > 0 then
+      Result := 'Muitas tentativas com código errado. Espere 15 minutos e tente de novo.';
+  end
+  else if (Pos('Invoke-RestMethod', Result) > 0) or (Pos('remoto', Result) > 0) or (Pos('resolver', Result) > 0) then
+    Result := 'Não foi possível falar com o servidor do VanguardOS. Confira a internet deste computador. (' + Result + ')';
 end;
 
 function FindRemoteId(): String;
