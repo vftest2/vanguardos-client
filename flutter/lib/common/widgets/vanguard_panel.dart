@@ -59,7 +59,22 @@ bool _isQuickSupport() {
 bool vgLoginRequired() => _vgGateCache ??= Platform.isWindows &&
     !bind.isIncomingOnly() &&
     !_isQuickSupport() &&
+    !_vgAgentInstalled() &&
     _readSupportKey() == null;
+
+/// Maquina de cliente = tem o agente. A chave de suporte so chega alguns minutos depois de instalar
+/// (ou de reinstalar), entao o que decide e a pasta do agente, que qualquer usuario do Windows enxerga.
+bool _vgAgentInstalled() {
+  if (!Platform.isWindows) return false;
+  try {
+    final base = Platform.environment['ProgramW6432'] ??
+        Platform.environment['ProgramFiles'] ??
+        r'C:\Program Files';
+    return File('$base\\VanguardOS Agent\\agent.ps1').existsSync();
+  } catch (_) {
+    return false;
+  }
+}
 
 void vgInitSession() {
   vgTechLoggedIn.value = bind.mainGetLocalOption(key: _kTokenOpt).isNotEmpty;
@@ -2584,7 +2599,9 @@ final ValueNotifier<bool> vgCompactExpanded = ValueNotifier<bool>(false);
 bool? _vgCompactCache;
 
 bool vgCompactAvailable() =>
-    _vgCompactCache ??= Platform.isWindows && !_isQuickSupport() && _readSupportKey() != null;
+    _vgCompactCache ??= Platform.isWindows &&
+        !_isQuickSupport() &&
+        (_vgAgentInstalled() || _readSupportKey() != null);
 
 const Size _kCompactSize = Size(340, 610);
 
@@ -2631,7 +2648,7 @@ class _VgCompactHomeState extends State<VgCompactHome> {
   static Size? _restoreSize;
   static bool _restoreMax = false;
 
-  final _support = _readSupportKey();
+  _SupportKey? _support = _readSupportKey();
   final _text = TextEditingController();
   final _name = TextEditingController();
   final _scroll = ScrollController();
@@ -2660,10 +2677,8 @@ class _VgCompactHomeState extends State<VgCompactHome> {
     Future.delayed(const Duration(milliseconds: 700), () {
       if (mounted) _enter();
     });
-    if (_support != null) {
-      _load();
-      _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
-    }
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
   }
 
   Future<void> _enter() async {
@@ -2711,6 +2726,13 @@ class _VgCompactHomeState extends State<VgCompactHome> {
   }
 
   Future<void> _load() async {
+    if (_support == null) {
+      // O agente grava a chave de suporte alguns minutos depois de instalar: tenta de novo a cada ciclo.
+      final k = _readSupportKey();
+      if (k == null) return;
+      if (!mounted) return;
+      setState(() => _support = k);
+    }
     try {
       final r = await api('GET', '/api/support/thread');
       dynamic h;
@@ -2797,7 +2819,7 @@ class _VgCompactHomeState extends State<VgCompactHome> {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: _support == null
                 ? Center(
-                    child: Text('O suporte por aqui fica disponivel quando o agente terminar a instalacao.',
+                    child: Text('A conversa com o suporte aparece aqui em alguns minutos, quando o agente terminar a ativacao.',
                         textAlign: TextAlign.center, style: TextStyle(color: theme.hintColor)))
                 : (_tab == 0 ? _chat(context) : _history(context)),
           ),
