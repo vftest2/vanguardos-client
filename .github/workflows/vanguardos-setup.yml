@@ -28,7 +28,7 @@ jobs:
         run: |
           $ver = "${{ github.ref_name }}" -replace '^setup-', ''
           if ($ver -notmatch '^\d+\.\d+\.\d+$') { $ver = '0.0.0' }
-          & $env:ISCC /Q "/DMyVersion=$ver" /Odist vanguardos-setup/VanguardOS-Setup.iss
+          & $env:ISCC /Q "/DMyVersion=$ver" /Ovanguardos-setup/dist vanguardos-setup/VanguardOS-Setup.iss
           if ($LASTEXITCODE) { throw "ISCC falhou ($LASTEXITCODE)" }
           Get-ChildItem vanguardos-setup/dist -Filter *.exe | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Tee-Object vanguardos-setup/dist/SHA256SUMS.txt
 
