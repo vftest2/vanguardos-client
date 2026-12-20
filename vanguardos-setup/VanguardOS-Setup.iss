@@ -4,7 +4,11 @@
 ; script do agente do servidor e roda a mesma instalacao do comando do PowerShell: registra a maquina,
 ; instala o VanguardOS (acesso remoto) e cria a tarefa do agente. Se o agente ja existe, so repara/atualiza.
 ;
+; Se o agente ja esta na maquina, o assistente pergunta: reparar (mantem o cadastro) ou ativar de novo com
+; um codigo (por exemplo, para passar a maquina para outra empresa).
+;
 ; Sem janela (instalacao remota):  VanguardOS-Setup.exe /VERYSILENT /CODE=XXXX-XXXX-XXXX
+;   em maquina que ja tem o agente, isso so repara; para ativar de novo junte /REATIVAR=1
 ; Compilar:                        iscc /DMyVersion=1.0.0 VanguardOS-Setup.iss
 
 #ifndef MyVersion
@@ -65,7 +69,9 @@ const
   TokenChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 var
+  ModePage: TInputOptionWizardPage;
   CodePage: TInputQueryWizardPage;
+  HadAgent: Boolean;    { o agente ja estava nesta maquina quando o assistente abriu }
   Activation: String;   { token do link ou codigo normalizado (12 caracteres) }
   RemoteId: String;
 
@@ -74,9 +80,16 @@ begin
   Result := ExpandConstant('{commonappdata}\VanguardOS\agent.json');
 end;
 
+{ Ativar de novo: a maquina ja tem o agente, mas vai se cadastrar outra vez com um codigo. }
+function Reactivate(): Boolean;
+begin
+  Result := HadAgent and
+    ((ModePage.SelectedValueIndex = 1) or (ExpandConstant('{param:REATIVAR|0}') = '1'));
+end;
+
 function IsRepair(): Boolean;
 begin
-  Result := FileExists(StateFile());
+  Result := HadAgent and not Reactivate();
 end;
 
 function OnlyChars(const S, Allowed: String): Boolean;
@@ -138,7 +151,16 @@ end;
 
 procedure InitializeWizard();
 begin
-  CodePage := CreateInputQueryPage(wpWelcome,
+  HadAgent := FileExists(StateFile());
+  ModePage := CreateInputOptionPage(wpWelcome,
+    'VanguardOS já instalado',
+    'Este computador já tem o VanguardOS. O que você quer fazer?',
+    'Reparar mantém o cadastro atual deste computador. Ativar de novo cadastra o computador outra vez com um código de ativação (use para passar o computador para outra empresa).',
+    True, False);
+  ModePage.Add('Reparar ou atualizar (mantém o cadastro)');
+  ModePage.Add('Ativar de novo com um código de ativação');
+  ModePage.SelectedValueIndex := 0;
+  CodePage := CreateInputQueryPage(ModePage.ID,
     'Código de ativação',
     'Digite o código de ativação da sua empresa.',
     'O código foi enviado pela atech Consultoria (formato XXXX-XXXX-XXXX). Também pode colar aqui um link de ativação.');
@@ -148,7 +170,7 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = CodePage.ID) and IsRepair();
+  Result := ((PageID = ModePage.ID) and not HadAgent) or ((PageID = CodePage.ID) and IsRepair());
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -219,10 +241,13 @@ end;
   o cliente pode voltar e corrigir o codigo. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Ps, Args, Script: String;
+  Ps, Args, Script, Backup: String;
   Code: Integer;
+  Moved: Boolean;
 begin
   Result := '';
+  Moved := False;
+  Backup := StateFile() + '.anterior';
   if not IsRepair() then
   begin
     if Activation = '' then Activation := ParseActivation(PresetActivation());
@@ -232,6 +257,17 @@ begin
       Exit;
     end;
     Args := '-Token ''' + Activation + '''';
+    if Reactivate() then
+    begin
+      { Guarda o cadastro atual: se o codigo estiver errado, ele volta e a maquina continua como estava. }
+      DeleteFile(Backup);
+      Moved := RenameFile(StateFile(), Backup);
+      if not Moved then
+      begin
+        Result := 'Não foi possível preparar a nova ativação (arquivo do agente em uso). Tente de novo em um minuto.';
+        Exit;
+      end;
+    end;
   end else
     Args := '-Repair';
 
@@ -247,8 +283,24 @@ begin
       '/S /C ""' + Ps + '" -NoProfile -ExecutionPolicy Bypass -Command "' + Script + '" > "' + LogFile() + '" 2>&1"',
       '', SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
+    if Moved then RenameFile(Backup, StateFile());
     Result := 'Não foi possível iniciar o PowerShell: ' + SysErrorMessage(Code);
     Exit;
+  end;
+
+  { Sem cadastro novo, o antigo volta. Com cadastro novo (mesmo que outro passo tenha falhado), vale o novo. }
+  if Moved then
+  begin
+    if FileExists(StateFile()) then
+      DeleteFile(Backup)
+    else
+    begin
+      RenameFile(Backup, StateFile());
+      Moved := False;
+      Result := 'A nova ativação não foi feita; o cadastro anterior deste computador foi mantido.' + #13#10#13#10 +
+                LastError() + #13#10#13#10 + 'Detalhes em ' + LogFile() + '.';
+      Exit;
+    end;
   end;
 
   if (Code <> 0) or not FileExists(StateFile()) then
