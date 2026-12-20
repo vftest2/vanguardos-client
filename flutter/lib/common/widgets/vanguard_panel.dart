@@ -15,13 +15,18 @@ import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
 import '../../models/peer_tab_model.dart';
+import '../../desktop/pages/connection_page.dart';
 import '../../models/platform_model.dart';
+import '../../models/server_model.dart';
 import '../../models/state_model.dart';
 
 const String kVgApiDefault = 'https://srv2230365.hstgr.cloud';
@@ -2566,5 +2571,644 @@ class _SupportViewState extends State<_SupportView> {
             child: Text(_sending ? 'Enviando...' : 'Enviar')),
       ]),
     ]);
+  }
+}
+
+// ===================================================================== modo compacto
+
+/// Maquinas de cliente (com a chave de suporte que o agente grava): a janela abre pequena, no canto do
+/// relogio, so com o ID, a conversa com o suporte e os chamados da maquina. O botao do rodape abre a
+/// janela completa; "Modo compacto" na janela completa volta para ca.
+final ValueNotifier<bool> vgCompactExpanded = ValueNotifier<bool>(false);
+
+bool? _vgCompactCache;
+
+bool vgCompactAvailable() =>
+    _vgCompactCache ??= Platform.isWindows && !_isQuickSupport() && _readSupportKey() != null;
+
+const Size _kCompactSize = Size(340, 610);
+
+const Map<String, String> _ticketStatusShort = {
+  'open': 'Aguardando tecnico',
+  'in_progress': 'Em atendimento',
+  'awaiting_approval': 'Aguardando voce',
+  'closed': 'Encerrado',
+};
+
+const Map<String, Color> _ticketStatusShortColor = {
+  'open': Color(0xFFD68910),
+  'in_progress': Color(0xFF1F5F8B),
+  'awaiting_approval': Color(0xFFD68910),
+  'closed': Color(0xFF2E8B57),
+};
+
+/// Botao da janela completa para voltar ao modo compacto (so nas maquinas de cliente).
+class VgCompactBackButton extends StatelessWidget {
+  const VgCompactBackButton({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!vgCompactAvailable()) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: TextButton.icon(
+        onPressed: () => vgCompactExpanded.value = false,
+        icon: const Icon(Icons.close_fullscreen, size: 16),
+        label: const Text('Modo compacto'),
+      ),
+    );
+  }
+}
+
+class VgCompactHome extends StatefulWidget {
+  const VgCompactHome({Key? key}) : super(key: key);
+
+  @override
+  State<VgCompactHome> createState() => _VgCompactHomeState();
+}
+
+class _VgCompactHomeState extends State<VgCompactHome> {
+  static Size? _restoreSize;
+  static bool _restoreMax = false;
+
+  final _support = _readSupportKey();
+  final _text = TextEditingController();
+  final _name = TextEditingController();
+  final _scroll = ScrollController();
+  Map<String, dynamic>? _thread;
+  List<dynamic> _tickets = const [];
+  Map<String, dynamic>? _agent;
+  Map<String, dynamic>? _viewing; // chamado do historico aberto na aba Chamados
+  int _tab = 0;
+  String _error = '';
+  bool _sending = false;
+  bool _askName = false;
+  Timer? _timer;
+  int _lastCount = 0;
+
+  Future<dynamic> api(String method, String path, {Object? body}) => _request(
+      method, '${_support!.api}$path', {'X-Support-Key': _support!.key},
+      body: body);
+
+  @override
+  void initState() {
+    super.initState();
+    _name.text = bind.mainGetLocalOption(key: _kSupportNameOpt);
+    _askName = _name.text.trim().isEmpty;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _enter());
+    // A tela inicial restaura a posicao/tamanho salvos logo depois de abrir: encolhe de novo.
+    Future.delayed(const Duration(milliseconds: 700), () {
+      if (mounted) _enter();
+    });
+    if (_support != null) {
+      _load();
+      _timer = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+    }
+  }
+
+  Future<void> _enter() async {
+    if (!Platform.isWindows) return;
+    stateGlobal.showTabBar.value = false;
+    try {
+      if (await windowManager.isMaximized()) {
+        _restoreMax = true;
+        await windowManager.unmaximize();
+      }
+      final size = await windowManager.getSize();
+      if (size.width > _kCompactSize.width + 40) _restoreSize = size;
+      if ((size.width - _kCompactSize.width).abs() > 2 ||
+          (size.height - _kCompactSize.height).abs() > 2) {
+        await windowManager.setSize(_kCompactSize);
+        // Canto do relogio (a area util ja desconta a barra de tarefas).
+        await windowManager.setAlignment(Alignment.bottomRight);
+      }
+      setResizable(false);
+    } catch (e) {
+      debugPrint('VanguardOS: janela compacta: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _text.dispose();
+    _name.dispose();
+    _scroll.dispose();
+    if (Platform.isWindows) {
+      final size = _restoreSize, max = _restoreMax;
+      _restoreMax = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        stateGlobal.showTabBar.value = true;
+        setResizable(true);
+        try {
+          await windowManager.setSize(size ?? _kHomeSize);
+          await windowManager.center();
+          if (max) await windowManager.maximize();
+        } catch (_) {}
+      });
+    }
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await api('GET', '/api/support/thread');
+      dynamic h;
+      try {
+        h = await api('GET', '/api/support/tickets');
+      } catch (_) {}
+      if (!mounted) return;
+      final count = ((r['messages'] as List?) ?? const []).length;
+      setState(() {
+        _thread = Map<String, dynamic>.from(r as Map);
+        if (h is Map) {
+          _tickets = (h['tickets'] as List?) ?? const [];
+          _agent = h['agent'] is Map ? Map<String, dynamic>.from(h['agent'] as Map) : null;
+        }
+        _error = '';
+      });
+      if (count != _lastCount) {
+        _lastCount = count;
+        _scrollDown();
+      }
+    } on _Unauthorized {
+      if (mounted) {
+        setState(() => _error =
+            'Esta maquina ainda nao esta liberada para o suporte. Tente de novo em alguns minutos.');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  void _scrollDown() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _text.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final name = _name.text.trim();
+      await bind.mainSetLocalOption(key: _kSupportNameOpt, value: name);
+      await api('POST', '/api/support/messages',
+          body: {'text': text, if (name.isNotEmpty) 'name': name});
+      _text.clear();
+      if (mounted && name.isNotEmpty) setState(() => _askName = false);
+      await _load();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _openTicket(Map t) async {
+    try {
+      final r = await api('GET', '/api/support/tickets/${t['id']}');
+      if (!mounted) return;
+      final m = Map<String, dynamic>.from(r as Map);
+      m['subject'] = t['subject'];
+      setState(() {
+        _viewing = m;
+        _error = '';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  int get _openCount => _tickets.where((t) => t['status'] != 'closed').length;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      color: theme.colorScheme.background,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _titleBar(context),
+        _idCard(context),
+        if (_support != null) _tabs(context),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: _support == null
+                ? Center(
+                    child: Text('O suporte por aqui fica disponivel quando o agente terminar a instalacao.',
+                        textAlign: TextAlign.center, style: TextStyle(color: theme.hintColor)))
+                : (_tab == 0 ? _chat(context) : _history(context)),
+          ),
+        ),
+        if (_error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+            child: Text(_error,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xFFC0392B), fontSize: 12)),
+          ),
+        _footer(context),
+      ]),
+    );
+  }
+
+  Widget _titleBar(BuildContext context) {
+    Widget btn(IconData icon, String tip, VoidCallback onTap) => InkWell(
+          onTap: onTap,
+          child: Tooltip(
+            message: tip,
+            child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Icon(icon, size: 16)),
+          ),
+        );
+    return SizedBox(
+      height: 34,
+      child: Row(children: [
+        Expanded(
+          child: DragToMoveArea(
+            child: Row(children: [
+              const SizedBox(width: 10),
+              loadIcon(18),
+              const SizedBox(width: 8),
+              const Text('VanguardOS', style: TextStyle(fontWeight: FontWeight.w600)),
+            ]),
+          ),
+        ),
+        btn(Icons.remove, 'Minimizar', () => windowManager.minimize()),
+        btn(Icons.close, 'Fechar', () => windowManager.close()),
+      ]),
+    );
+  }
+
+  Widget _idCard(BuildContext context) {
+    const soft = Color(0xFFCFE0EE);
+    return ChangeNotifierProvider.value(
+      value: gFFI.serverModel,
+      child: Consumer<ServerModel>(builder: (context, model, _) {
+        void copy(String value, String what) {
+          Clipboard.setData(ClipboardData(text: value));
+          showToast('$what copiado');
+        }
+
+        return Container(
+          margin: const EdgeInsets.fromLTRB(10, 2, 10, 8),
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            gradient: const LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [Color(0xFF194363), Color(0xFF2A86C4)]),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Seu computador', style: TextStyle(color: soft, fontSize: 12)),
+            const SizedBox(height: 2),
+            Row(children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => copy(model.serverId.text, 'ID'),
+                  child: Tooltip(
+                    message: 'ID de acesso. Clique para copiar.',
+                    child: Text(model.serverId.text,
+                        maxLines: 1,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.8)),
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => copy(model.serverPasswd.text, 'Senha'),
+                child: Tooltip(
+                  message: 'Senha de uso unico. Clique para copiar.',
+                  child: Text(model.serverPasswd.text,
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 14, fontFamily: 'monospace')),
+                ),
+              ),
+              InkWell(
+                onTap: () => bind.mainUpdateTemporaryPassword(),
+                child: const Tooltip(
+                  message: 'Trocar a senha',
+                  child: Padding(
+                      padding: EdgeInsets.all(6),
+                      child: Icon(Icons.refresh, size: 16, color: Colors.white)),
+                ),
+              ),
+            ]),
+          ]),
+        );
+      }),
+    );
+  }
+
+  Widget _tabs(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget tab(int i, String label, {int badge = 0}) {
+      final on = _tab == i;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => setState(() {
+            _tab = i;
+            _viewing = null;
+            if (i == 0) _scrollDown();
+          }),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            decoration: BoxDecoration(
+              color: on ? theme.colorScheme.background : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+              border: on ? Border.all(color: theme.dividerColor) : null,
+            ),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                      color: on ? null : theme.hintColor)),
+              if (badge > 0) ...[
+                const SizedBox(width: 6),
+                _badge('$badge', MyTheme.accent),
+              ],
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+          color: theme.dividerColor.withOpacity(0.25), borderRadius: BorderRadius.circular(8)),
+      child: Row(children: [tab(0, 'Suporte'), tab(1, 'Chamados', badge: _openCount)]),
+    );
+  }
+
+  Widget _messageList(BuildContext context, List msgs, {String empty = '', String? tail}) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+          border: Border.all(color: theme.dividerColor), borderRadius: BorderRadius.circular(8)),
+      padding: const EdgeInsets.all(8),
+      child: msgs.isEmpty
+          ? Center(
+              child: Text(empty,
+                  textAlign: TextAlign.center, style: TextStyle(color: theme.hintColor, fontSize: 12.5)))
+          : ListView(controller: _scroll, children: [
+              ...msgs.map((m) {
+                final mine = m['from_client'] == true;
+                return _Bubble(
+                    text: m['body'].toString(),
+                    meta: '${_fmtDate(m['at'])} · ${m['author'] ?? (mine ? 'voce' : 'suporte')}',
+                    mine: mine);
+              }),
+              if (tail != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(tail,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: theme.hintColor, fontSize: 12)),
+                ),
+            ]),
+    );
+  }
+
+  Widget _chat(BuildContext context) {
+    final theme = Theme.of(context);
+    final t = _thread?['ticket'] as Map?;
+    final msgs = (_thread?['messages'] as List?) ?? const [];
+    final closed = t != null && t['status'] == 'closed';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(
+          t == null
+              ? 'Escreva o que esta acontecendo. Um tecnico responde por aqui.'
+              : 'Chamado #${t['number']} · ${_ticketStatusShort[t['status']] ?? t['status']}'
+                  '${t['assigned'] != null && !closed ? ' com ${t['assigned']}' : ''}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: t == null ? FontWeight.w400 : FontWeight.w600,
+              color: t == null || closed ? theme.hintColor : MyTheme.accent)),
+      const SizedBox(height: 6),
+      Expanded(
+        child: _messageList(context, msgs,
+            empty: 'Descreva o problema\n(ex.: "a impressora nao imprime").\n'
+                'A mensagem abre um chamado.',
+            tail: closed
+                ? 'Chamado encerrado. Se precisar de algo mais, escreva abaixo e um novo chamado sera aberto.'
+                : null),
+      ),
+      const SizedBox(height: 8),
+      if (_askName)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: TextField(
+            controller: _name,
+            maxLength: 120,
+            decoration:
+                const InputDecoration(isDense: true, counterText: '', hintText: 'Seu nome'),
+          ),
+        ),
+      Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(
+          child: TextField(
+            controller: _text,
+            minLines: 1,
+            maxLines: 3,
+            maxLength: 4000,
+            decoration: const InputDecoration(
+                isDense: true, counterText: '', hintText: 'Escreva sua mensagem'),
+            onSubmitted: (_) => _send(),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: 'Enviar',
+          child: ElevatedButton(
+            onPressed: _sending ? null : _send,
+            style: ElevatedButton.styleFrom(
+                minimumSize: const Size(40, 36), padding: const EdgeInsets.symmetric(horizontal: 10)),
+            child: _sending
+                ? const SizedBox(
+                    width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.send, size: 16),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 6),
+    ]);
+  }
+
+  Widget _history(BuildContext context) {
+    final theme = Theme.of(context);
+    final v = _viewing;
+    if (v != null) {
+      final t = v['ticket'] as Map;
+      final status = t['status'].toString();
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          InkWell(
+            onTap: () => setState(() => _viewing = null),
+            child: const Padding(
+                padding: EdgeInsets.all(4), child: Icon(Icons.arrow_back, size: 16)),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text('#${t['number']} · ${v['subject'] ?? ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          _badge(_ticketStatusShort[status] ?? status,
+              _ticketStatusShortColor[status] ?? theme.hintColor),
+        ]),
+        const SizedBox(height: 6),
+        Expanded(
+            child: _messageList(context, (v['messages'] as List?) ?? const [],
+                empty: 'Sem mensagens neste chamado.')),
+        const SizedBox(height: 6),
+        if (status != 'closed')
+          TextButton(
+              onPressed: () => setState(() {
+                    _tab = 0;
+                    _viewing = null;
+                    _scrollDown();
+                  }),
+              child: const Text('Responder na aba Suporte')),
+      ]);
+    }
+
+    return ListView(children: [
+      if (_tickets.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: Text('Nenhum chamado aberto por este computador ainda.',
+              textAlign: TextAlign.center, style: TextStyle(color: theme.hintColor)),
+        ),
+      ..._tickets.map((t) {
+        final status = t['status'].toString();
+        final closed = status == 'closed';
+        final sub = closed
+            ? 'Aberto ${_fmtDate(t['opened_at'])} · encerrado ${_fmtDate(t['closed_at'])}'
+            : 'Aberto ${_fmtDate(t['opened_at'])}'
+                '${t['assigned'] != null ? ' · ${t['assigned']}' : ''}'
+                '${t['last_from_support'] == true ? ' · o suporte respondeu' : ''}';
+        return InkWell(
+          onTap: () => _openTicket(t as Map),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+            decoration:
+                BoxDecoration(border: Border(bottom: BorderSide(color: theme.dividerColor))),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('#${t['number']} · ${t['subject']}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(sub,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: theme.hintColor)),
+                ]),
+              ),
+              const SizedBox(width: 6),
+              _badge(_ticketStatusShort[status] ?? status,
+                  _ticketStatusShortColor[status] ?? theme.hintColor),
+            ]),
+          ),
+        );
+      }),
+      const SizedBox(height: 10),
+      _agentStatus(context),
+      const SizedBox(height: 8),
+    ]);
+  }
+
+  Widget _agentStatus(BuildContext context) {
+    final theme = Theme.of(context);
+    const ok = Color(0xFF2E8B57), warn = Color(0xFFD68910);
+    final a = _agent;
+    final online = a != null && a['online'] == true;
+    Widget line(bool good, String text) => Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(good ? Icons.check_circle_outline : Icons.error_outline,
+                size: 14, color: good ? ok : warn),
+            const SizedBox(width: 6),
+            Expanded(
+                child: Text(text, style: TextStyle(fontSize: 12, color: theme.hintColor))),
+          ]),
+        );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+          color: theme.dividerColor.withOpacity(0.25), borderRadius: BorderRadius.circular(8)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Status do agente', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
+        line(
+            online,
+            a == null
+                ? 'Sem informacao do agente ainda.'
+                : online
+                    ? 'Ligado ao suporte · ultima verificacao ${_fmtDate(a['last_seen_at'])}'
+                    : 'Sem contato com o suporte desde ${_fmtDate(a['last_seen_at'])}'),
+        Obx(() {
+          final ready = stateGlobal.svcStatus.value == SvcStatus.ready;
+          final ver = _kVgBuild.isEmpty ? '' : ' · versao ${_kVgBuild.replaceFirst('vg-', '')}';
+          return line(ready, (ready ? 'Acesso remoto pronto' : 'Acesso remoto conectando') + ver);
+        }),
+        if (a != null && (a['agent_version'] ?? '').toString().isNotEmpty)
+          line(true, 'Agente versao ${a['agent_version']}'),
+      ]),
+    );
+  }
+
+  Widget _footer(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      height: 32,
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: theme.dividerColor))),
+      child: Row(children: [
+        // Mantem o estado da conexao atualizado (o widget original faz a consulta periodica).
+        const Offstage(child: OnlineStatusWidget()),
+        Obx(() {
+          final s = stateGlobal.svcStatus.value;
+          final color = s == SvcStatus.ready
+              ? const Color(0xFF32BEA6)
+              : (s == SvcStatus.connecting ? const Color(0xFFD68910) : const Color(0xFFE04F5F));
+          final label = s == SvcStatus.ready
+              ? 'Pronto'
+              : (s == SvcStatus.connecting ? 'Conectando...' : 'Sem conexao');
+          return Row(children: [
+            Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(4))),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(fontSize: 12, color: theme.hintColor)),
+          ]);
+        }),
+        const Spacer(),
+        InkWell(
+          onTap: () => vgCompactExpanded.value = true,
+          child: const Tooltip(
+            message: 'Abrir a janela completa',
+            child: Padding(padding: EdgeInsets.all(8), child: Icon(Icons.open_in_full, size: 15)),
+          ),
+        ),
+      ]),
+    );
   }
 }

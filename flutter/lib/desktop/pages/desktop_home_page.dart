@@ -67,6 +67,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         builder: (context, logged, _) => logged ? _home(isIncomingOnly) : const VgLoginGate(),
       );
     }
+    // Maquinas de cliente: janela compacta (ID, suporte e chamados); o rodape dela abre a janela completa.
+    if (vgCompactAvailable()) {
+      return ValueListenableBuilder<bool>(
+        valueListenable: vgCompactExpanded,
+        builder: (context, expanded, _) => expanded ? _home(isIncomingOnly) : const VgCompactHome(),
+      );
+    }
     return _home(isIncomingOnly);
   }
 
@@ -104,6 +111,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      const VgCompactBackButton(),
       if (!isIncomingOnly) const VgSidebarNav(),
       if (!isIncomingOnly) const VgUpdateCard(),
       FutureBuilder<Widget>(
